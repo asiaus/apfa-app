@@ -1,0 +1,15 @@
+div.left-bar {
+    top: 3.5rem;
+    bottom: 0;
+    height: auto;
+    box-sizing: border-box;
+    overflow: auto;
+    padding: 0 1rem 1rem;
+    background: var(--apfa-bg);
+    color: var(--apfa-text);
+    font: .9rem system-ui, sans-serif;
+    border-color: var(--apfa-border);
+}
+.left-bar details { margin: .5rem 0 .5rem .5rem; }
+.left-bar summary { cursor: pointer; }
+.left-bar a { display: block; margin: .5rem; color: var(--apfa-primary); overflow-wrap: anywhere; }

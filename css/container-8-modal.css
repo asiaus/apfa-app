@@ -1,0 +1,11 @@
+:is(#process-modal, #clone-modal) {
+    width: min(24rem, 80vw);
+    padding: 1.5rem;
+    border: 1px solid var(--apfa-border);
+    border-radius: var(--apfa-radius);
+    color: var(--apfa-text);
+    font: 1rem system-ui, sans-serif;
+}
+:is(#process-modal, #clone-modal)::backdrop { background: rgb(15 30 48 / 45%); }
+:is(#create-process, #clone-process) label { display: grid; gap: .3rem; margin-bottom: 1rem; }
+:is(#create-process, #clone-process) input, :is(#create-process, #clone-process) select { padding: .45rem; }

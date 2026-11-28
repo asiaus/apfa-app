@@ -9,6 +9,12 @@ ini_set('log_errors', '1');
 require_once dirname(__DIR__) . '/bootstrap.php';
 
 use APFA\Api\Auth\CreatorSession;
+use APFA\Api\Controllers\ProcessController;
+use APFA\Api\ServiceRegistry;
+use APFA\Engine\Auth\AuthenticationException;
+use APFA\Engine\Auth\AuthRequest;
+use APFA\Engine\Auth\AuthorizationException;
+use APFA\Engine\ProcessRepository;
 use APFA\Engine\BPMN;
 
 // Standalone installs: the creator needs a login session (APFA_CREATOR_PASSWORD_HASH). Its writes
@@ -80,6 +86,111 @@ if (count($segments) >= 2) {
     $process_id = to_id($segments[0]);
 }
 
+$tenant_id ??= to_tenant_id(apfa_env('APFA_DEFAULT_TENANT_ID'));
+$libraryPreview = isset($_GET['library']);
+$selectedVersion = isset($_GET['version']) ? to_id($_GET['version']) : null;
+if (isset($_GET['version']) && !$selectedVersion) {
+    http_response_code(400);
+    exit('Invalid version');
+}
+
+$hostBootstrap = apfa_env('APFA_HOST_BOOTSTRAP');
+if ($hostBootstrap !== null) {
+    require $hostBootstrap;
+}
+$principal = null;
+try {
+    $principal = ServiceRegistry::authProvider()->authenticate(
+        AuthRequest::fromGlobals($_SERVER, $_COOKIE, '/Process/getLibraryTree'));
+} catch (AuthenticationException | AuthorizationException) {
+    // The public reference library is available without a Creator principal.
+}
+$controller = new ProcessController(null, $principal);
+$canEditWorkspace = $tenant_id !== null && $tenant_id !== ProcessRepository::LIBRARY_TENANT
+    && $controller->canWriteTenant($tenant_id);
+$sourceTenant = $libraryPreview ? ProcessRepository::LIBRARY_TENANT : $tenant_id;
+if (isset($_GET['source'])) {
+    $sourceTenant = to_tenant_id($_GET['source']);
+    if ($sourceTenant === null || $sourceTenant === ProcessRepository::LIBRARY_TENANT
+        || !$principal?->canAccessTenant($sourceTenant)) {
+        http_response_code(403);
+        exit('Source tenant access denied');
+    }
+}
+$orgPreview = isset($_GET['source']);
+$readOnly = $libraryPreview || $orgPreview || $selectedVersion !== null
+    || ($principal !== null && !$canEditWorkspace) || $tenant_id === ProcessRepository::LIBRARY_TENANT;
+$designer = (string) $_SERVER['SCRIPT_NAME'];
+$tree = $controller->libraryTree();
+$workspace = $canEditWorkspace ? $controller->workspace($tenant_id, $process_id ?? 0) : null;
+$categories = [];
+function renderLibrary(array $items, string $base, bool $workspace, array &$categories): void
+{
+    foreach ($items as $item) {
+        if (!$workspace && $item['process_level'] === 2 && !$item['is_executable'] && $item['is_public_pool']) {
+            $categories[] = $item;
+        }
+        $url = $base . $item['id'];
+        echo '<details><summary>' . e($item['name']) . '</summary>';
+        if ($item['is_executable']) {
+            if (!$workspace && $item['is_public_pool']) {
+                if ($item['can_clone']) {
+                    echo '<a href="' . e($url . '?library=1') . '">Preview <small>Standard</small></a>';
+                } else {
+                    echo '<small>Standard</small>';
+                }
+            }
+            foreach ($item['versions'] as $version) {
+                $query = $workspace ? [] : ['source' => $version['tenant_id']];
+                if ($version['status'] === 'published') {
+                    $query['version'] = $version['version'];
+                }
+                $label = $version['status'] === 'draft' ? 'Draft' : 'v' . $version['version'] . ' (Published)';
+                echo '<a href="' . e($url . ($query ? '?' . http_build_query($query) : '')) . '">' . e($label)
+                    . ($workspace ? '' : ' <small>Org · ' . e($version['tenant_id']) . '</small>') . '</a>';
+            }
+        }
+        renderLibrary($item['children'], $base, $workspace, $categories);
+        echo '</details>';
+    }
+}
+
+function libraryEntry(array $items, ?int $id): ?array
+{
+    foreach ($items as $item) {
+        if ($item['id'] === $id) {
+            return $item;
+        }
+        $found = libraryEntry($item['children'], $id);
+        if ($found !== null) {
+            return $found;
+        }
+    }
+    return null;
+}
+
+$entry = libraryEntry($tree, $process_id);
+$sourceVersion = $selectedVersion;
+$hasSourceVersion = false;
+if (!$libraryPreview) {
+    foreach ($entry['versions'] ?? [] as $version) {
+        if ($version['tenant_id'] !== $sourceTenant) {
+            continue;
+        }
+        if ($selectedVersion !== null) {
+            $hasSourceVersion = $hasSourceVersion
+                || ($version['status'] === 'published' && $version['version'] === $selectedVersion);
+            continue;
+        }
+        $hasSourceVersion = true;
+        if ($version['status'] === 'draft') {
+            $sourceVersion = 'draft';
+            break;
+        }
+    }
+}
+$canClone = $canEditWorkspace && $entry !== null && ($libraryPreview ? $entry['can_clone'] : $hasSourceVersion);
+$workspaceUrl = $designer . '/' . rawurlencode((string) $tenant_id) . '/';
 $first_activity = BPMN::MAX_INT_ID;
 $activities_data = array();
 
@@ -87,14 +198,16 @@ if (!is_null($tenant_id) && !is_null($process_id))
 {
     // D1: the creator loads through the active getProcessData endpoint, with drafts overlaid,
     // so what was saved as a draft is what is shown.
-    $response = file_get_contents($internal_api_base_url.'/Process/getProcessData/'.rawurlencode($tenant_id).'/'.$process_id.'/draft');
+    $response = file_get_contents($internal_api_base_url.'/Process/getProcessData/'.rawurlencode((string) $sourceTenant).'/'.$process_id . ($libraryPreview ? '' : '/' . ($selectedVersion ?? 'draft')), false, stream_context_create(['http' => ['ignore_errors' => true]]));
     $response_data = json_decode((string) $response);
 
     if (($response_data->status ?? null) === "success")
     {
         $first_activity = $response_data->data->first_node ?? BPMN::MAX_INT_ID;
         $node_list = $response_data->data->node_list ?? null;
-        $activities_data = is_array($node_list) ? $node_list : array();
+        $activities_data = is_array($node_list) ? $node_list : [];
+        usort($activities_data, static fn (object $a, object $b): int =>
+            [$a->editor_order ?? PHP_INT_MAX, $a->id] <=> [$b->editor_order ?? PHP_INT_MAX, $b->id]);
     }
     else
     {
@@ -123,7 +236,7 @@ $activities = array_merge($start_activities, $activities_data, $end_activities);
 $json_activities = json_encode($activities);
 
 $url = $internal_api_base_url.'/Process/getProcessDiagram';
-$data = json_encode($activities_data);
+$data = json_encode(array_merge($start_activities, $activities_data), JSON_THROW_ON_ERROR);
 $context_options = array(
     			'http' => array(
             			'method'  => 'POST',
@@ -143,7 +256,7 @@ $http = (string) file_get_contents($url, false, stream_context_create($context_o
 <style> 
 
 <?php 
-$fileList = array( 'apfa.css', 'container-0-home.css', 'container-6-table.css', 'container-7-svg-button.css');
+$fileList = array( 'apfa.css', 'container-0-home.css', 'container-1-navbar.css', 'container-2-sidebar.css', 'container-8-modal.css', 'container-6-table.css', 'container-7-svg-button.css');
 
 $dirPath = 'css/';
 foreach($fileList as $fileName)
@@ -215,48 +328,53 @@ if (($node_graphics_css->status ?? null) === "success" && is_string($node_graphi
     </div>';
 ?>
 
-<div class="top-bar" style="text-align: center;">
-<b>APFA: </b>A simple approach to create complex workflow automation
-<hr>
-Create your own workflow charts for you business or personal needs. Useit in your own website. Download simple json code for future reuse. Develop it interactively or by writing simple code.<br>
-- <b> Current status:</b> UI concept and backend is designed<br>
-- <b> Future Plans:</b> Simple and easy form creation for each BPM actiovity<br>
+<div class="top-bar">
+    <strong>APFA Process Designer</strong>
+    <?php if ($libraryPreview || $orgPreview): ?><span><?= $libraryPreview ? 'Reference library preview' : 'Organization process preview' ?></span>
+    <?php else: ?><label>Version <select id="version-switch">
+        <option value=""><?= ($workspace['has_draft'] ?? false) ? 'Draft' : 'Edit process' ?></option>
+        <?php foreach ($workspace['versions'] ?? [] as $version): ?>
+        <option value="<?= e($version) ?>" <?= (int)$version === $selectedVersion ? 'selected' : '' ?>>Published v<?= e($version) ?></option>
+        <?php endforeach; ?>
+    </select></label><?php endif; ?>
+    <?php if ($readOnly): ?><span>Read-only</span><?php endif; ?>
 </div>
-
 <div class="left-bar">
-    <div style="color: #2a55cc;"> 
-        <h3>Your Process Library:</h3>
-    </div>
-    <div style="color: #2a55cc;"> 
-        <h3>Reference Process Library:</h3>
-    </div>
-    <!--form>
-        <fieldset>
-            <legend>Process Node:</legend>
-            <label for="atitle">Title:</label>
-            <input type="text" id="atitle" name="atitle"><br><br>
-            <label for="atype">Type:</label>
-            <input type="text" id="atype" name="atype"><br><br>
-            <label for="next_activity">Next Node:</label>
-            <input type="text" id="next_activity" name="next_activity"><br><br>
-            <label for="next_activity_on_false">Next Node if false:</label>
-            <input type="text" id="next_activity_on_false" name="next_activity_on_false"><br><br>
-            <label for="next_instance_direction">Directiion of Next Node:</label>
-            <input type="text" id="next_instance_direction" name="next_instance_direction"><br><br>
-            <label for="next_instance_direction_on_false">Directiion of Next Node if False:</label>
-            <input type="text" id="next_instance_direction_on_false" name="next_instance_direction_on_false"><br><br>
-            <input type="submit" value="Submit">
-        </fieldset>
-    </form-->
+    <h3>Your Process Library:</h3>
+    <button type="button" id="new-process"<?= $canEditWorkspace ? '' : ' hidden' ?>>+ New Process</button>
+    <?php renderLibrary($workspace['tree'] ?? [], $workspaceUrl, true, $categories); ?>
+    <h3>Reference Process Library:</h3>
+    <?php renderLibrary($tree, $workspaceUrl, false, $categories); ?>
 </div>
+<dialog id="process-modal">
+    <form id="create-process">
+        <h2>New Process</h2>
+        <label>Process Name <input name="name" maxlength="255" required></label>
+        <label>Parent L2 Category <select name="parent_id" required>
+            <?php foreach ($categories as $category): ?><option value="<?= e($category['id']) ?>"><?= e($category['name']) ?></option><?php endforeach; ?>
+        </select></label>
+        <label>Tenant ID <input name="tenant_id" value="<?= e($tenant_id) ?>" maxlength="64" required></label>
+        <button type="button" id="cancel-create">Cancel</button>
+        <button type="submit">Create draft</button>
+    </form>
+</dialog>
 
-<div id="content-area-0" class="content-area">
+<dialog id="clone-modal">
+    <form id="clone-process">
+        <h2>Clone Process</h2>
+        <label>Process Name <input name="name" maxlength="255" required></label>
+        <button type="button" id="cancel-clone">Cancel</button>
+        <button type="submit">Create draft</button>
+    </form>
+</dialog>
+
+<div id="content-area-0" class="content-area <?= $readOnly ? 'read-only' : '' ?>">
     <div style="position: sticky; top:20px; left:10px; z-index:2;">
 	<?= $svg_chart_refresh /* static markup defined above, no user data */ ?>
 <?php $no_target = (is_null($tenant_id) || is_null($process_id)) ? ' disabled title="Open ProcessFlow.php/{tenant_id}/{process_id} first"' : ''; ?>
 	<button type="button" id="save-draft" class="button"<?= $no_target ?>>Save draft</button>
 	<button type="button" id="publish-process" class="button"<?= $no_target ?>>Publish</button>
-	<button type="button" id="clone-from-library" class="button"<?= $no_target ?>>Clone from library</button>
+	<button type="button" id="clone-from-library" class="button"<?= $canClone ? '' : ' hidden' ?>>Clone Process</button>
 	<span id="dirty-flag" class="dirty-flag" hidden>Unsaved changes</span>
 <?php if ($creator_login): ?>
 	<form method="post" action="<?= e(rtrim(str_replace('\\', '/', dirname((string) ($_SERVER['SCRIPT_NAME'] ?? '/apfa-app/ProcessFlow.php'))), '/') . '/login.php') ?>" style="display:inline">
@@ -300,7 +418,7 @@ Create your own workflow charts for you business or personal needs. Useit in you
             if ($row->id <> 0 && $row->id <> BPMN::MAX_INT_ID) echo $svg_delete;
             echo '
                 </td>
-                <td><input type="number" id="id-'.e($row->id).'" name="id-'.e($row->id).'" min="0" max="'.BPMN::MAX_INT_ID.'" value="'.e($row->id).'" /></td>
+                <td><input type="number" id="id-'.e($row->id).'" name="id-'.e($row->id).'" min="0" max="'.BPMN::MAX_INT_ID.'" value="'.e($row->id).'" readonly /></td>
                 <td><input type="text"  id="title-'.e($row->id).'" name="title-'.e($row->id).'" value="'.e($row->title).'" /></td>
                 <td>
                     <select id="is_gateway-'.e($row->id).'" name="is_gateway-'.e($row->id).'">  
@@ -395,6 +513,11 @@ const MAX_INT_ID = <?= (int) BPMN::MAX_INT_ID ?>;
 const APFA_API_BASE_URL = <?= js($api_base_url) ?>;
 const TENANT_ID = <?= js($tenant_id) ?>;
 const PROCESS_ID = <?= js($process_id) ?>;
+const SOURCE_TENANT = <?= js($sourceTenant) ?>;
+const SOURCE_VERSION = <?= js($sourceVersion) ?>;
+const SOURCE_NAME = <?= js($entry['name'] ?? '') ?>;
+const WORKSPACE_NAMES = <?= js(array_column($workspace['processes'] ?? [], 'name')) ?>;
+const HAS_DRAFT = <?= js($workspace['has_draft'] ?? false) ?>;
 // Per-session CSRF token (null when a host application handles sign-in). Not a credential:
 // the API also needs the HttpOnly session cookie, which scripts cannot read.
 const CSRF_TOKEN = <?= js($csrf_token) ?>;
@@ -423,9 +546,20 @@ function rowField(row, name) {
     return field.length ? field.val() : undefined;
 }
 
+// Row element IDs and node keys stay stable when the displayed sequence changes.
+const activityIds = new Map();
+function stableNodeId(row) {
+    return Number($(row).attr('id').slice('row_id-'.length));
+}
+
+function stableTarget(value) {
+    if (value == null || value === '') { return value; }
+    return activityIds.get(Number(value)) ?? '';
+}
+
 function createNodeFromRow(row)
 {
-    var id = rowField(row, 'id');
+    var id = stableNodeId(row);
     var is_gateway = rowField(row, 'is_gateway');
     if (id == MAX_INT_ID)
     {
@@ -435,11 +569,11 @@ function createNodeFromRow(row)
     {
         var condition = rowField(row, 'condition_expr');
         return(new ProcessNode(id, rowField(row, 'title'), is_gateway,
-                               rowField(row, 'next_activity_id'), rowField(row, 'next_activity_id_on_false'),
+                               stableTarget(rowField(row, 'next_activity_id')), stableTarget(rowField(row, 'next_activity_id_on_false')),
                                rowField(row, 'flow_direction'), rowField(row, 'flow_direction_on_false'),
                                condition === undefined ? undefined : condition.trim()));
     }
-    return(new ProcessNode(id, rowField(row, 'title'), is_gateway, rowField(row, 'next_activity_id'), null,
+    return(new ProcessNode(id, rowField(row, 'title'), is_gateway, stableTarget(rowField(row, 'next_activity_id')), null,
                            rowField(row, 'flow_direction'), null));
 }
 
@@ -464,17 +598,54 @@ function createNodeList(context_tbody)
 
 $(document).ready(function(){
     context_tbody = $("div#content-area-0").find("tbody");
+    const linkInputs = () => context_tbody.find('input[name^="next_activity_id-"], input[name^="next_activity_id_on_false-"]');
+
+    function useStableTargets() {
+        linkInputs().each(function () { this.value = stableTarget(this.value); });
+    }
+
+    function sequenceActivities() {
+        const displayIds = new Map([[MAX_INT_ID, MAX_INT_ID]]);
+        activityIds.clear();
+        activityIds.set(MAX_INT_ID, MAX_INT_ID);
+        nodeRows(context_tbody).each(function (index) {
+            const key = stableNodeId(this);
+            const id = index + 1;
+            displayIds.set(key, id);
+            activityIds.set(id, key);
+            $(this).find('[name^="id-"]').val(id);
+        });
+        linkInputs().each(function () {
+            if (this.value !== '') { this.value = displayIds.get(Number(this.value)) ?? ''; }
+        });
+    }
+
+    sequenceActivities();
     node_list = createNodeList(context_tbody);
     max_node_id = 0;
     var dirty = false;
+    $('#version-switch').on('change', function () {
+        location.assign(location.pathname + (this.value ? '?version=' + encodeURIComponent(this.value) : ''));
+    });
+    $('#new-process').click(() => document.querySelector('#process-modal').showModal());
+    $('#cancel-create').click(() => document.querySelector('#process-modal').close());
+    $('#create-process').submit(function (event) {
+        event.preventDefault();
+        const data = Object.fromEntries(new FormData(this));
+        const submit = $(this).find(':submit').prop('disabled', true);
+        apfaWrite('createProcess', data, 'Create failed').done(result => {
+            location.assign(<?= js($designer) ?> + '/' + encodeURIComponent(data.tenant_id) + '/' + result.data.process_id);
+        }).always(() => submit.prop('disabled', false));
+    });
+    $('#is_gateway-0, #is_gateway-' + MAX_INT_ID + ', .read-only table :input').prop('disabled', true);
     var selected_node_id = null;
 
     // A new id is one higher than any id in the table or removed in this session, so it is
     // never reused before the next save (UC-06).
     function nextNodeId() {
         nodeRows(context_tbody).each(function(){
-            var id = parseInt(rowField(this, 'id'), 10);
-            if (!isNaN(id) && id > max_node_id) { max_node_id = id; }
+            var id = stableNodeId(this);
+            if (id > max_node_id) { max_node_id = id; }
         });
         deleted_node_ids.forEach(function(id){ if (id > max_node_id) { max_node_id = id; } });
         return ++max_node_id;
@@ -491,7 +662,19 @@ $(document).ready(function(){
         renderValidation(validateTable());
     }
 
-    func_on_change = function(){ tableChanged(); };
+    func_on_change = function(){
+        if (this.name.startsWith('is_gateway-')) {
+            const row = $(this).closest('tr');
+            const id = stableNodeId(row);
+            const cells = buildNodeRow(id, this.value === '1', MAX_INT_ID, MAX_INT_ID).children();
+            for (const index of [5, 7, 8]) {
+                const cell = cells.eq(index);
+                row.children().eq(index).replaceWith(cell);
+                wireRow(cell);
+            }
+        }
+        tableChanged();
+    };
 
     function linkValue(input) {
         var value = parseInt($(input).val(), 10);
@@ -504,8 +687,8 @@ $(document).ready(function(){
     func_delete = function(){
         var cur_row = $(this).closest("tr");
         var cur_node = createNodeFromRow(cur_row);
-        var next_id = linkValue(cur_row.find('[name^="next_activity_id-"]'));
-        var next_id_on_false = cur_node.is_gateway ? linkValue(cur_row.find('[name^="next_activity_id_on_false-"]')) : MAX_INT_ID;
+        var next_id = cur_node.next_activity_id || MAX_INT_ID;
+        var next_id_on_false = cur_node.next_activity_id_on_false || MAX_INT_ID;
         if (next_id == cur_node.id) next_id = MAX_INT_ID;                       // a self-loop leads nowhere
         if (next_id_on_false == cur_node.id) next_id_on_false = MAX_INT_ID;     // D10
 
@@ -520,6 +703,7 @@ $(document).ready(function(){
             successor = (next_id != MAX_INT_ID) ? next_id : next_id_on_false;
         }
 
+        useStableTargets();
         cur_row.siblings().find('input[name^="next_activity_id"]').each(function(){
             if (parseInt(this.value, 10) === cur_node.id) { this.value = successor; }
         });
@@ -529,6 +713,7 @@ $(document).ready(function(){
         if (selected_node_id === cur_node.id) { clearSelection(); }
         cur_row.remove();
         if (cur_node.id && deleted_node_ids.indexOf(cur_node.id) < 0) deleted_node_ids.push(cur_node.id);
+        sequenceActivities();
         tableChanged();
     };
 
@@ -563,15 +748,13 @@ $(document).ready(function(){
     function buildNodeRow(id, is_gateway, next_id, next_id_on_false) {
         var row = $('<tr>', {id: 'row_id-' + id});
         row.append($('<td>', {style: 'border: 0px; background-color: rgba(0,0,0,0);'}).append(SVG_DELETE));
-        row.append($('<td>').append($('<input>', {type: 'number', id: 'id-' + id, name: 'id-' + id, min: 0, max: MAX_INT_ID, value: id})));
+        row.append($('<td>').append($('<input>', {type: 'number', id: 'id-' + id, name: 'id-' + id, min: 0, max: MAX_INT_ID, value: id, readonly: true})));
         row.append($('<td>').append($('<input>', {type: 'text', id: 'title-' + id, name: 'title-' + id,
             value: (is_gateway ? 'New gateway ' : 'New activity ') + id})));
         var gateway_select = $('<select>', {id: 'is_gateway-' + id, name: 'is_gateway-' + id});
         gateway_select.append($('<option>', {value: 0, text: 'No', selected: !is_gateway}));
         gateway_select.append($('<option>', {value: 1, text: 'Yes', selected: is_gateway}));
-        // The false-branch columns exist only on gateway rows, so a new row keeps its type
-        // (delete it and add the other kind instead). A disabled select still has its value.
-        gateway_select.prop('disabled', true).attr('title', 'Delete the row and add the other kind to change it');
+
         row.append($('<td>').append(gateway_select));
         row.append(nextCell('next_activity_id', id, next_id));
         row.append(is_gateway ? nextCell('next_activity_id_on_false', id, next_id_on_false) : $('<td>'));
@@ -597,11 +780,13 @@ $(document).ready(function(){
         var cur_row = $(button).closest("tr");
         if (link_input.length === 0 || cur_row.length === 0) { return; }
         var id = nextNodeId();
+        useStableTargets();
         var old_target = linkValue(link_input);
         link_input.val(id);
         var new_row = buildNodeRow(id, is_gateway, old_target, old_target);
         cur_row.after(new_row);
         wireRow(new_row);
+        sequenceActivities();
         tableChanged();
         selectNode(id, 'table');
         new_row.find("#title-" + id).focus().select();
@@ -611,12 +796,14 @@ $(document).ready(function(){
     // pointed to END now points to the new node, which points to END.
     function appendBeforeEnd(is_gateway) {
         var id = nextNodeId();
-        context_tbody.find("input[id^=next_activity_id]").each(function(){
+        useStableTargets();
+        linkInputs().each(function(){
             if (parseInt(this.value, 10) === MAX_INT_ID) { this.value = id; }
         });
         var new_row = buildNodeRow(id, is_gateway, MAX_INT_ID, MAX_INT_ID);
         context_tbody.children("#row_id-" + MAX_INT_ID).before(new_row);
         wireRow(new_row);
+        sequenceActivities();
         tableChanged();
         selectNode(id, 'table');
         new_row.find("#title-" + id).focus().select();
@@ -629,9 +816,7 @@ $(document).ready(function(){
     // UC-12: two-way selection between the diagram (#node{id}) and the table (#row_id-{id}).
     // ---------------------------------------------------------------------------------------
     function rowForNode(id) {
-        return context_tbody.children("tr[id^=row_id-]").filter(function(){
-            return parseInt(rowField(this, 'id'), 10) === id;
-        }).first();
+        return context_tbody.children('#row_id-' + id);
     }
 
     function clearSelection() {
@@ -642,7 +827,7 @@ $(document).ready(function(){
 
     // from: 'diagram' scrolls the table to the row; 'table' scrolls the diagram to the box.
     function selectNode(id, from) {
-        if (isNaN(id)) { return; }
+        if (!Number.isInteger(id)) { return; }
         clearSelection();
         selected_node_id = id;
         var row = rowForNode(id);
@@ -668,7 +853,7 @@ $(document).ready(function(){
 
     context_tbody.on("click focusin", "tr[id^=row_id-]", function(event){
         if ($(event.target).closest(".svg-button").length) { return; }   // add/delete buttons handle themselves
-        var id = parseInt(rowField(this, 'id'), 10);
+        var id = stableNodeId(this);
         if (id !== selected_node_id) { selectNode(id, 'table'); }
     });
 
@@ -697,8 +882,8 @@ $(document).ready(function(){
             nodes[id] = {
                 title: title,
                 is_gateway: is_gateway,
-                next: (next === undefined || next === '') ? null : parseInt(next, 10),
-                next_on_false: (next_on_false === undefined || next_on_false === '') ? null : parseInt(next_on_false, 10),
+                next: (next === undefined || next === '') ? null : Number(next),
+                next_on_false: (next_on_false === undefined || next_on_false === '') ? null : Number(next_on_false),
                 condition: rowField(this, 'condition_expr')
             };
         });
@@ -706,7 +891,7 @@ $(document).ready(function(){
         var exists = function(id){ return id === MAX_INT_ID || nodes[id] !== undefined; };
 
         var first = $("#next_activity_id-0").val();
-        var first_id = (first === undefined || first === '') ? null : parseInt(first, 10);
+        var first_id = (first === undefined || first === '') ? null : Number(first);
         if (first_id === null || isNaN(first_id)) {
             problems.push({node: null, text: 'START has no next node.'});
         } else if (!exists(first_id)) {
@@ -773,7 +958,7 @@ $(document).ready(function(){
         problems.forEach(function(p){
             var item = $('<li>').text(p.text);
             if (p.node !== null && p.node !== undefined) {
-                item.addClass("clickable").attr("title", "Show this node").on("click", function(){ selectNode(p.node, 'table'); selectNode(p.node, 'diagram'); });
+                item.addClass("clickable").attr("title", "Show this node").on("click", function(){ selectNode(activityIds.get(p.node), 'table'); });
             }
             list.append(item);
         });
@@ -786,7 +971,7 @@ $(document).ready(function(){
             var key = e.node_key !== undefined ? e.node_key : e.from;
             var id = parseInt(key, 10);
             var where = (key === undefined) ? '' : ('Node ' + key + ': ');
-            return {node: isNaN(id) ? null : id, text: where + (e.message || e.code)
+            return {node: Number(rowField(rowForNode(id), 'id')) || null, text: where + (e.message || e.code)
                 + (e.to !== undefined ? ' (' + e.to + ')' : '')};
         }), heading);
         if (!errors || errors.length === 0) {
@@ -796,7 +981,10 @@ $(document).ready(function(){
 
     func_refresh_chart = function(){
         node_list = createNodeList(context_tbody);   // include rows added or edited since the last change event
-        acTVTs_json = JSON.stringify(node_list);
+        acTVTs_json = JSON.stringify([
+            {id: 0, next_activity_id: stableTarget($('#next_activity_id-0').val()) || MAX_INT_ID},
+            ...node_list
+        ]);
         $.post(APFA_API_BASE_URL + '/Process/getProcessDiagram', acTVTs_json, function(){} ,"html")
 	    .done(function(result, status, xhr)
 	    {
@@ -844,12 +1032,17 @@ $(document).ready(function(){
     // with the delete button are sent as deleted_nodes, and the START row's next node as first_node.
     function saveDraft() {
         node_list = createNodeList(context_tbody);
-        var first_node = parseInt($("#next_activity_id-0").val(), 10);
+        const invalidLinks = linkInputs().filter(function () { return stableTarget(this.value) === ''; });
+        if (invalidLinks.length) {
+            renderValidation(validateTable());
+            showBanner();
+            return $.Deferred().reject().promise();
+        }
         var payload = {
             tenant_id: TENANT_ID,
             process_id: PROCESS_ID,
-            first_node: isNaN(first_node) ? MAX_INT_ID : first_node,
-            nodes: node_list.map(function(n){ return Object.assign({}, n, {modified: true}); }),
+            first_node: stableTarget($('#next_activity_id-0').val()),
+            nodes: node_list.map((node, index) => ({...node, modified: true, editor_order: index + 1})),
             deleted_nodes: deleted_node_ids.filter(function(id){
                 return !node_list.some(function(n){ return n.id == id; });
             })
@@ -866,7 +1059,10 @@ $(document).ready(function(){
             alert("Open ProcessFlow.php/{tenant_id}/{process_id} to save.");
             return;
         }
-        saveDraft().done(function(result){ alert(result.message || "Saved"); });
+        saveDraft().done(function(result){
+            alert(result.message || "Saved");
+            if (!HAS_DRAFT) { location.reload(); }
+        });
     };
 
     // UC-13: check the table first and stop with the problems listed in the banner; the server
@@ -889,20 +1085,40 @@ $(document).ready(function(){
             .done(function(result){
                 renderValidation([], "Published" + (result.data && result.data.version ? " as version " + result.data.version : "") + ".");
                 alert(result.message || "Published");
+                location.assign(location.pathname + '?version=' + encodeURIComponent(result.data.version));
             });
         };
         if (dirty) { saveDraft().done(publish); } else { publish(); }
     };
 
-    // Copy the library version of this process into the tenant as a new draft, then reload it.
-    func_clone = function(){
-        if (TENANT_ID === null || PROCESS_ID === null) { return; }
-        apfaWrite('cloneFromLibrary', {tenant_id: TENANT_ID, process_id: PROCESS_ID}, "Clone failed")
-        .done(function(result){
-            alert(result.message || "Cloned");
-            window.location.reload();
-        });
-    };
+    const cloneModal = document.querySelector('#clone-modal');
+    $('#clone-from-library').click(() => {
+        const names = new Set(WORKSPACE_NAMES.map(name => name.toLowerCase()));
+        let name = SOURCE_NAME;
+        if (SOURCE_TENANT === TENANT_ID || names.has(name.toLowerCase())) {
+            for (let copy = 1; ; copy++) {
+                const suffix = ' (Copy ' + copy + ')';
+                name = Array.from(SOURCE_NAME).slice(0, 255 - suffix.length).join('') + suffix;
+                if (!names.has(name.toLowerCase())) { break; }
+            }
+        }
+        cloneModal.querySelector('[name="name"]').value = name;
+        cloneModal.showModal();
+    });
+    $('#cancel-clone').click(() => cloneModal.close());
+    $('#clone-process').submit(function (event) {
+        event.preventDefault();
+        const submit = $(this).find(':submit').prop('disabled', true);
+        apfaWrite('cloneFromLibrary', {
+            tenant_id: TENANT_ID,
+            process_id: PROCESS_ID,
+            source_tenant_id: SOURCE_TENANT,
+            source_version: SOURCE_VERSION,
+            name: this.elements.name.value
+        }, 'Clone failed').done(result => {
+            location.assign(<?= js($workspaceUrl) ?> + result.data.process_id);
+        }).always(() => submit.prop('disabled', false));
+    });
 
     context_tbody.find("select, input").change(func_on_change);
 
@@ -921,8 +1137,6 @@ $(document).ready(function(){
     $("#save-draft").click(func_save_draft);
 
     $("#publish-process").click(func_publish);
-
-    $("#clone-from-library").click(func_clone);
 
     renderValidation(validateTable());
 

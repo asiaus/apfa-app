@@ -1,3 +1,11 @@
+:root {
+    --apfa-primary: #245798;
+    --apfa-bg: #f5f8fc;
+    --apfa-border: #c2cedd;
+    --apfa-text: #203046;
+    --apfa-radius: 6px;
+}
+
 div.flow-container-outer {
     font-family: verdana;
     font-size: 10.5px;
