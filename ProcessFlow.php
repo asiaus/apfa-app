@@ -87,6 +87,7 @@ if (count($segments) >= 2) {
 }
 
 $tenant_id ??= to_tenant_id(apfa_env('APFA_DEFAULT_TENANT_ID'));
+$process_id = $process_id ?: null;
 $libraryPreview = isset($_GET['library']);
 $selectedVersion = isset($_GET['version']) ? to_id($_GET['version']) : null;
 if (isset($_GET['version']) && !$selectedVersion) {
@@ -123,19 +124,40 @@ $readOnly = $libraryPreview || $orgPreview || $selectedVersion !== null
 $designer = (string) $_SERVER['SCRIPT_NAME'];
 $tree = $controller->libraryTree();
 $workspace = $canEditWorkspace ? $controller->workspace($tenant_id, $process_id ?? 0) : null;
+$usableFolder = static fn (array $item): bool => !$item['is_executable']
+    && ($item['is_public_pool'] || in_array($tenant_id, $item['folder_tenants'], true));
 $categories = [];
-function renderLibrary(array $items, string $base, bool $workspace, array &$categories): void
+foreach ($tree as $item) {
+    if ($item['process_level'] === 1 && $usableFolder($item)) {
+        $item['children'] = array_values(array_filter($item['children'], $usableFolder));
+        $categories[] = $item;
+    }
+}
+function renderLibrary(array $items, string $base, bool $workspace, array $activePath, ?string $source,
+                       ?int $activeVersion, array $organizations): void
 {
     foreach ($items as $item) {
-        if (!$workspace && $item['process_level'] === 2 && !$item['is_executable'] && $item['is_public_pool']) {
-            $categories[] = $item;
-        }
         $url = $base . $item['id'];
-        echo '<details><summary>' . e($item['name']) . '</summary>';
+        $open = in_array($item['id'], $activePath, true);
+        $selected = $open && $item['is_executable'];
+        $manage = $workspace && $item['can_delete'];
+        $key = ($workspace ? 'workspace:' : 'reference:') . $item['id'];
+        echo '<details data-library-key="' . e($key) . '"' . ($open ? ' open' : '') . '><summary'
+            . ($selected ? ' class="library-selected-process"' : '') . '><span>' . e($item['name']) . '</span>';
+        if ($manage) {
+            echo ' <button type="button" class="rename-library-process" data-process-id="' . e($item['id'])
+                . '" data-process-name="' . e($item['name']) . '" aria-label="' . e('Rename ' . $item['name'])
+                . '" title="Rename process">&#x270E;</button>';
+        }
+        if (!$workspace && !$item['is_executable']) {
+            echo $item['is_public_pool'] ? ' <small>Standard</small>' : ' <small>Org</small>';
+        }
+        echo '</summary>';
         if ($item['is_executable']) {
             if (!$workspace && $item['is_public_pool']) {
                 if ($item['can_clone']) {
-                    echo '<a href="' . e($url . '?library=1') . '">Preview <small>Standard</small></a>';
+                    echo '<a href="' . e($url . '?library=1') . '"' . ($selected && $source === ProcessRepository::LIBRARY_TENANT
+                        ? ' aria-current="page"' : '') . '>Preview <small>Standard</small></a>';
                 } else {
                     echo '<small>Standard</small>';
                 }
@@ -145,36 +167,78 @@ function renderLibrary(array $items, string $base, bool $workspace, array &$cate
                 if ($version['status'] === 'published') {
                     $query['version'] = $version['version'];
                 }
-                $label = $version['status'] === 'draft' ? 'Draft' : 'v' . $version['version'] . ' (Published)';
-                echo '<a href="' . e($url . ($query ? '?' . http_build_query($query) : '')) . '">' . e($label)
-                    . ($workspace ? '' : ' <small>Org · ' . e($version['tenant_id']) . '</small>') . '</a>';
+                $label = $version['status'] === 'draft' ? 'Draft (v' . $version['version'] . ')'
+                    : 'v' . $version['version'] . ' (' . ucfirst($version['status']) . ')';
+                $current = $selected && $source === $version['tenant_id'] && $activeVersion === $version['version'];
+                echo '<div class="library-version">';
+                if ($version['status'] === 'archived') {
+                    echo '<span>' . e($label) . '</span>';
+                } else {
+                    echo '<a href="' . e($url . ($query ? '?' . http_build_query($query) : '')) . '"'
+                        . ($current ? ' aria-current="page"' : '') . '>' . e($label)
+                        . ($workspace ? '' : ' <small>Org · ' . e($organizations[$version['tenant_id']] ?? $version['tenant_id']) . '</small>') . '</a>';
+                }
+                if ($manage) {
+                    echo '<button type="button" class="delete-library-process" data-process-id="' . e($item['id'])
+                        . '" data-process-name="' . e($item['name']) . '" data-version="' . e($version['version'])
+                        . '" data-version-label="' . e($label) . '" data-last="' . (count($item['versions']) === 1 ? '1' : '0')
+                        . '" aria-label="' . e('Delete ' . $label . ' of ' . $item['name']) . '" title="Delete version">&#x2715;</button>';
+                }
+                echo '</div>';
             }
         }
-        renderLibrary($item['children'], $base, $workspace, $categories);
+        renderLibrary($item['children'], $base, $workspace, $activePath, $source, $activeVersion, $organizations);
         echo '</details>';
     }
 }
 
-function libraryEntry(array $items, ?int $id): ?array
+function libraryPath(array $items, ?int $id): array
 {
     foreach ($items as $item) {
         if ($item['id'] === $id) {
-            return $item;
+            return [$item];
         }
-        $found = libraryEntry($item['children'], $id);
-        if ($found !== null) {
-            return $found;
+        $path = libraryPath($item['children'], $id);
+        if ($path !== []) {
+            return [$item, ...$path];
         }
     }
-    return null;
+    return [];
 }
 
-$entry = libraryEntry($tree, $process_id);
+$editableOrganizations = $controller->organizationIds();
+$unrestrictedOrganizations = $principal !== null && $principal->tenantIds === null;
+$organizationLabels = json_decode((string) apfa_env('APFA_TENANT_LABELS', ''), true);
+$organizationLabels = is_array($organizationLabels) ? $organizationLabels : [];
+$hostLabels = $principal?->attributes['tenant_labels'] ?? null;
+if (is_array($hostLabels)) {
+    $organizationLabels = array_replace($organizationLabels, $hostLabels);
+}
+if ($unrestrictedOrganizations) {
+    $editableOrganizations = [...$editableOrganizations, ...array_keys($organizationLabels), $tenant_id,
+        apfa_env('APFA_DEFAULT_TENANT_ID')];
+}
+$organizations = [];
+foreach ($editableOrganizations as $id) {
+    $id = to_tenant_id(is_int($id) ? (string) $id : $id);
+    if ($id !== null && $id !== ProcessRepository::LIBRARY_TENANT) {
+        $label = $organizationLabels[$id] ?? null;
+        $organizations[$id] = is_string($label) && trim($label) !== '' ? trim($label) : 'Organization ' . $id;
+    }
+}
+asort($organizations, SORT_NATURAL | SORT_FLAG_CASE);
+$preview = $libraryPreview || $orgPreview;
+$entryPath = libraryPath($preview ? $tree : ($workspace['tree'] ?? []), $process_id);
+$referencePath = $entryPath === [] ? libraryPath($tree, $process_id) : $entryPath;
+$entry = $referencePath === [] ? null : $referencePath[count($referencePath) - 1];
+$activePath = array_column($entryPath, 'id');
+$headerOrganization = $libraryPreview ? ($organizations[$tenant_id] ?? $tenant_id)
+    : ($organizations[$sourceTenant] ?? $sourceTenant);
 $sourceVersion = $selectedVersion;
 $hasSourceVersion = false;
 if (!$libraryPreview) {
     foreach ($entry['versions'] ?? [] as $version) {
-        if ($version['tenant_id'] !== $sourceTenant) {
+        if ($version['tenant_id'] !== $sourceTenant || $version['status'] === 'archived') {
             continue;
         }
         if ($selectedVersion !== null) {
@@ -192,6 +256,7 @@ if (!$libraryPreview) {
 $canClone = $canEditWorkspace && $entry !== null && ($libraryPreview ? $entry['can_clone'] : $hasSourceVersion);
 $workspaceUrl = $designer . '/' . rawurlencode((string) $tenant_id) . '/';
 $first_activity = BPMN::MAX_INT_ID;
+$activeVersion = null;
 $activities_data = array();
 
 if (!is_null($tenant_id) && !is_null($process_id))
@@ -203,6 +268,7 @@ if (!is_null($tenant_id) && !is_null($process_id))
 
     if (($response_data->status ?? null) === "success")
     {
+        $activeVersion = isset($response_data->data->version) ? (int) $response_data->data->version : null;
         $first_activity = $response_data->data->first_node ?? BPMN::MAX_INT_ID;
         $node_list = $response_data->data->node_list ?? null;
         $activities_data = is_array($node_list) ? $node_list : [];
@@ -329,7 +395,9 @@ if (($node_graphics_css->status ?? null) === "success" && is_string($node_graphi
 ?>
 
 <div class="top-bar">
-    <strong>APFA Process Designer</strong>
+    <strong class="creator-breadcrumb"><?= e(implode(' › ', array_filter([
+        $headerOrganization, ...array_column($referencePath, 'name')
+    ]))) ?: 'APFA Process Designer' ?></strong>
     <?php if ($libraryPreview || $orgPreview): ?><span><?= $libraryPreview ? 'Reference library preview' : 'Organization process preview' ?></span>
     <?php else: ?><label>Version <select id="version-switch">
         <option value=""><?= ($workspace['has_draft'] ?? false) ? 'Draft' : 'Edit process' ?></option>
@@ -340,22 +408,69 @@ if (($node_graphics_css->status ?? null) === "success" && is_string($node_graphi
     <?php if ($readOnly): ?><span>Read-only</span><?php endif; ?>
 </div>
 <div class="left-bar">
-    <h3>Your Process Library:</h3>
+    <h3>Your Process Library</h3>
+    <?php if ($organizations || $unrestrictedOrganizations): ?>
+    <label class="organization-picker">Organization
+        <select id="organization-switch">
+            <?php if (!isset($organizations[$tenant_id])): ?><option value="" selected disabled>Choose an organization</option><?php endif; ?>
+            <?php foreach ($organizations as $id => $label): ?>
+            <option value="<?= e($id) ?>"<?= (string) $id === $tenant_id ? ' selected' : '' ?>><?= e($label) ?></option>
+            <?php endforeach; ?>
+            <?php if ($unrestrictedOrganizations): ?><option value="">Open another organization…</option><?php endif; ?>
+        </select>
+    </label>
+    <?php endif; ?>
     <button type="button" id="new-process"<?= $canEditWorkspace ? '' : ' hidden' ?>>+ New Process</button>
-    <?php renderLibrary($workspace['tree'] ?? [], $workspaceUrl, true, $categories); ?>
+    <button type="button" id="new-category"<?= $canEditWorkspace ? '' : ' hidden' ?>>+ New Category (L1/L2)</button>
+    <?php renderLibrary($workspace['tree'] ?? [], $workspaceUrl, true, $preview ? [] : $activePath, $sourceTenant, $activeVersion, $organizations); ?>
     <h3>Reference Process Library:</h3>
-    <?php renderLibrary($tree, $workspaceUrl, false, $categories); ?>
+    <?php renderLibrary($tree, $workspaceUrl, false, $preview ? $activePath : [], $sourceTenant, $activeVersion, $organizations); ?>
 </div>
 <dialog id="process-modal">
     <form id="create-process">
         <h2>New Process</h2>
         <label>Process Name <input name="name" maxlength="255" required></label>
-        <label>Parent L2 Category <select name="parent_id" required>
-            <?php foreach ($categories as $category): ?><option value="<?= e($category['id']) ?>"><?= e($category['name']) ?></option><?php endforeach; ?>
-        </select></label>
-        <label>Tenant ID <input name="tenant_id" value="<?= e($tenant_id) ?>" maxlength="64" required></label>
+        <label>L1 Category <select id="process-category" required></select></label>
+        <label id="inline-category-name" hidden>New L1 Category Name <input name="category_name" maxlength="255" disabled></label>
+        <label>L2 Process Group <select name="parent_id" required></select></label>
+        <label id="inline-group-name" hidden>New L2 Process Group Name <input name="group_name" maxlength="255" disabled></label>
         <button type="button" id="cancel-create">Cancel</button>
         <button type="submit">Create draft</button>
+    </form>
+</dialog>
+
+<dialog id="category-modal">
+    <form id="create-category">
+        <h2>New Category</h2>
+        <label>Level <select name="process_level">
+            <option value="1">L1 Category</option>
+            <option value="2">L2 Process Group</option>
+        </select></label>
+        <label id="category-parent" hidden>Parent L1 Category <select name="parent_id" disabled></select></label>
+        <label>Name <input name="name" maxlength="255" required></label>
+        <button type="button" data-close-dialog>Cancel</button>
+        <button type="submit">Create category</button>
+    </form>
+</dialog>
+
+<dialog id="delete-process-modal" aria-labelledby="delete-process-heading">
+    <form id="delete-process">
+        <h2 id="delete-process-heading">Delete version?</h2>
+        <p id="delete-process-warning"></p>
+        <input type="hidden" name="process_id">
+        <input type="hidden" name="version">
+        <button type="button" data-close-dialog autofocus>Cancel</button>
+        <button type="submit">Delete version</button>
+    </form>
+</dialog>
+
+<dialog id="rename-process-modal">
+    <form id="rename-process">
+        <h2>Rename Process</h2>
+        <input type="hidden" name="process_id">
+        <label>Process Name <input name="name" maxlength="255" required></label>
+        <button type="button" data-close-dialog>Cancel</button>
+        <button type="submit">Rename process</button>
     </form>
 </dialog>
 
@@ -513,11 +628,13 @@ const MAX_INT_ID = <?= (int) BPMN::MAX_INT_ID ?>;
 const APFA_API_BASE_URL = <?= js($api_base_url) ?>;
 const TENANT_ID = <?= js($tenant_id) ?>;
 const PROCESS_ID = <?= js($process_id) ?>;
+const ACTIVE_VERSION = <?= js($activeVersion) ?>;
 const SOURCE_TENANT = <?= js($sourceTenant) ?>;
 const SOURCE_VERSION = <?= js($sourceVersion) ?>;
 const SOURCE_NAME = <?= js($entry['name'] ?? '') ?>;
 const WORKSPACE_NAMES = <?= js(array_column($workspace['processes'] ?? [], 'name')) ?>;
 const HAS_DRAFT = <?= js($workspace['has_draft'] ?? false) ?>;
+const FOLDERS = <?= js($categories) ?>;
 // Per-session CSRF token (null when a host application handles sign-in). Not a credential:
 // the API also needs the HttpOnly session cookie, which scripts cannot read.
 const CSRF_TOKEN = <?= js($csrf_token) ?>;
@@ -627,14 +744,141 @@ $(document).ready(function(){
     $('#version-switch').on('change', function () {
         location.assign(location.pathname + (this.value ? '?version=' + encodeURIComponent(this.value) : ''));
     });
+    const categorySelect = $('#process-category');
+    const groupSelect = $('#create-process [name="parent_id"]');
+    const standaloneParent = $('#create-category [name="parent_id"]');
+    function fillFolders(select, folders, newLabel) {
+        select.empty();
+        for (const folder of folders) {
+            select.append(new Option(folder.name + (folder.is_public_pool ? ' (Standard)' : ' (Org)'), folder.id));
+        }
+        if (newLabel) { select.append(new Option(newLabel, 'new')); }
+    }
+    function showFolderField(label, show) {
+        $(label).prop('hidden', !show).find(':input').prop({ disabled: !show, required: show });
+    }
+    function updateGroups() {
+        const category = FOLDERS.find(folder => String(folder.id) === categorySelect.val());
+        showFolderField('#inline-category-name', !category);
+        groupSelect.prop('disabled', !category);
+        fillFolders(groupSelect, category?.children ?? [], 'Create a new L2 group');
+        showFolderField('#inline-group-name', groupSelect.val() === 'new');
+    }
+    fillFolders(categorySelect, FOLDERS, 'Create a new L1 category');
+    fillFolders(standaloneParent, FOLDERS);
+    const standardCategory = FOLDERS.find(folder => folder.is_public_pool && folder.children.length);
+    if (standardCategory) { categorySelect.val(String(standardCategory.id)); }
+    categorySelect.on('change', updateGroups);
+    groupSelect.on('change', () => showFolderField('#inline-group-name', groupSelect.val() === 'new'));
+    updateGroups();
     $('#new-process').click(() => document.querySelector('#process-modal').showModal());
     $('#cancel-create').click(() => document.querySelector('#process-modal').close());
     $('#create-process').submit(function (event) {
         event.preventDefault();
         const data = Object.fromEntries(new FormData(this));
+        data.tenant_id = TENANT_ID;
+        if (data.parent_id === 'new') { data.parent_id = categorySelect.val(); }
         const submit = $(this).find(':submit').prop('disabled', true);
         apfaWrite('createProcess', data, 'Create failed').done(result => {
             location.assign(<?= js($designer) ?> + '/' + encodeURIComponent(data.tenant_id) + '/' + result.data.process_id);
+        }).always(() => submit.prop('disabled', false));
+    });
+    $('#new-category').click(() => document.querySelector('#category-modal').showModal());
+    $('#create-category [name="process_level"]').on('change', function () {
+        showFolderField('#category-parent', this.value === '2');
+    });
+    $('[data-close-dialog]').click(function () { this.closest('dialog').close(); });
+    $('#create-category').submit(function (event) {
+        event.preventDefault();
+        const data = Object.fromEntries(new FormData(this));
+        data.tenant_id = TENANT_ID;
+        data.process_level = Number(data.process_level);
+        const submit = $(this).find(':submit').prop('disabled', true);
+        apfaWrite('createCategory', data, 'Create category failed')
+            .done(() => location.reload()).always(() => submit.prop('disabled', false));
+    });
+    $('#organization-switch').on('change', function () {
+        let tenant = this.value;
+        this.value = TENANT_ID ?? '';
+        if (!tenant) {
+            tenant = window.prompt('Organization ID');
+            if (tenant === null) { return; }
+            tenant = tenant.trim();
+            if (!/^[A-Za-z0-9_.:-]{1,64}$/.test(tenant) || tenant === '__library__') {
+                alert('Enter a valid organization ID.');
+                return;
+            }
+        }
+        location.assign(<?= js($designer) ?> + '/' + encodeURIComponent(tenant) + '/0');
+    });
+    const pane = document.querySelector('.left-bar');
+    const treeNodes = [...pane.querySelectorAll('details[data-library-key]')];
+    const storageKey = 'apfa.openLibrary.' + TENANT_ID;
+    try {
+        const saved = new Set(JSON.parse(sessionStorage.getItem(storageKey) || '[]'));
+        for (const detail of treeNodes) {
+            detail.open = detail.open || saved.has(detail.dataset.libraryKey);
+            detail.addEventListener('toggle', () => {
+                try {
+                    sessionStorage.setItem(storageKey, JSON.stringify(
+                        treeNodes.filter(node => node.open).map(node => node.dataset.libraryKey)
+                    ));
+                } catch { /* Navigation also restores the selected branch on the server. */ }
+            });
+        }
+    } catch { /* Storage may be unavailable in a host frame. */ }
+    const current = pane.querySelector('[aria-current="page"]') ?? pane.querySelector('.library-selected-process');
+    if (current) {
+        const bounds = current.getBoundingClientRect();
+        const paneBounds = pane.getBoundingClientRect();
+        if (bounds.top < paneBounds.top || bounds.bottom > paneBounds.bottom) {
+            pane.scrollTop += bounds.top - paneBounds.top - 24;
+        }
+    }
+    $('.rename-library-process').click(function (event) {
+        event.preventDefault();
+        const dialog = document.querySelector('#rename-process-modal');
+        const form = dialog.querySelector('form');
+        form.elements.process_id.value = this.dataset.processId;
+        form.elements.name.value = this.dataset.processName;
+        dialog.showModal();
+    });
+    $('#rename-process').submit(function (event) {
+        event.preventDefault();
+        const data = Object.fromEntries(new FormData(this));
+        const submit = $(this).find(':submit').prop('disabled', true);
+        apfaWrite('renameProcess', { ...data, tenant_id: TENANT_ID }, 'Rename failed')
+            .done(() => location.reload()).always(() => submit.prop('disabled', false));
+    });
+    $('.delete-library-process').click(function () {
+        const dialog = document.querySelector('#delete-process-modal');
+        const form = dialog.querySelector('form');
+        form.elements.process_id.value = this.dataset.processId;
+        form.elements.version.value = this.dataset.version;
+        const finalVersion = this.dataset.last === '1';
+        $('#delete-process-heading').text(finalVersion ? 'Delete final version and process?' : 'Delete version?');
+        $('#delete-process-warning').text('Permanently delete ' + this.dataset.versionLabel + ' of ' + this.dataset.processName
+            + '? ' + (finalVersion ? 'Deleting the final version also removes the process. ' : '') + 'This action cannot be undone.');
+        dialog.showModal();
+    });
+    $('#delete-process').submit(function (event) {
+        event.preventDefault();
+        const process_id = Number(this.elements.process_id.value);
+        const version = Number(this.elements.version.value);
+        const submit = $(this).find(':submit').prop('disabled', true);
+        apfaWrite('deleteProcess', { tenant_id: TENANT_ID, process_id, version }, 'Delete failed').done(result => {
+            if (process_id !== PROCESS_ID || <?= js($preview) ?> || (!result.data.deleted_process && version !== ACTIVE_VERSION)) {
+                location.reload();
+                return;
+            }
+            setDirty(false);
+            const base = <?= js($workspaceUrl) ?>;
+            const next = result.data.next_version;
+            if (next === null) {
+                location.assign(base + '0');
+            } else {
+                location.assign(base + process_id + (next === 'draft' ? '' : '?version=' + encodeURIComponent(next)));
+            }
         }).always(() => submit.prop('disabled', false));
     });
     $('#is_gateway-0, #is_gateway-' + MAX_INT_ID + ', .read-only table :input').prop('disabled', true);

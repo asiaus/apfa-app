@@ -10,6 +10,7 @@ div.top-bar {
     border-bottom: 1px solid var(--apfa-border);
     font: 1rem system-ui, sans-serif;
 }
+.creator-breadcrumb { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 div.content-area {
     top: 3.5rem;
     height: calc(100% - 4rem);

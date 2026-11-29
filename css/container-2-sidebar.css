@@ -13,3 +13,24 @@ div.left-bar {
 .left-bar details { margin: .5rem 0 .5rem .5rem; }
 .left-bar summary { cursor: pointer; }
 .left-bar a { display: block; margin: .5rem; color: var(--apfa-primary); overflow-wrap: anywhere; }
+.organization-picker { display: grid; gap: .3rem; margin-bottom: .75rem; }
+.organization-picker select { width: 100%; }
+.left-bar .library-selected-process,
+.left-bar a[aria-current="page"] {
+    background: #dceafd;
+    color: #113e75;
+    font-weight: 700;
+    border-radius: var(--apfa-radius);
+    padding: .25rem;
+}
+.library-version { display: flex; align-items: center; margin-left: .5rem; }
+.library-version > span { margin: .5rem; }
+.library-version > a { flex: 1; }
+.delete-library-process, .rename-library-process {
+    border: 0;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    opacity: .65;
+}
+:is(.delete-library-process, .rename-library-process):is(:hover, :focus-visible) { opacity: 1; }
