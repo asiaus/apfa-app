@@ -1,0 +1,86 @@
+#node-inspector {
+    box-sizing: border-box;
+    position: fixed;
+    inset: 0 0 0 auto;
+    width: min(100%, 26rem);
+    height: 100%;
+    max-width: 100%;
+    max-height: 100%;
+    margin: 0;
+    padding: 1.5rem;
+    border: 0;
+    border-inline-start: 1px solid var(--apfa-border);
+    background: var(--apfa-bg);
+    color: var(--apfa-text);
+    font: 1rem system-ui, sans-serif;
+    box-shadow: -12px 0 32px #20304629;
+}
+
+#node-inspector[open] { animation: inspector-slide-in 180ms ease-out; }
+#node-inspector::backdrop { background: #20304642; }
+@keyframes inspector-slide-in { from { transform: translateX(100%); } }
+@media (prefers-reduced-motion: reduce) {
+    #node-inspector[open] { animation: none; }
+}
+
+.inspector-header,
+.inspector-buttons,
+.inspector-step-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: .5rem;
+}
+
+.inspector-header { justify-content: space-between; }
+.inspector-header h2 { margin: 0; font-size: 1.35rem; }
+.inspector-details { margin: 1.5rem 0; padding-bottom: 1rem; border-bottom: 1px solid var(--apfa-border); }
+.inspector-details div { display: grid; grid-template-columns: 6rem minmax(0, 1fr); gap: .5rem; padding: .35rem 0; }
+.inspector-details dt, #inspector-form label { font-weight: 650; }
+.inspector-details dd { margin: 0; overflow-wrap: anywhere; }
+
+#inspector-role {
+    box-sizing: border-box;
+    width: 100%;
+    margin-top: .5rem;
+    padding: .65rem;
+    border: 1px solid var(--apfa-border);
+    border-radius: var(--apfa-radius);
+    font: inherit;
+    color: inherit;
+    background: white;
+}
+
+#inspector-role:read-only { background: var(--apfa-bg); }
+.inspector-help { margin: .5rem 0; font-size: .875rem; overflow-wrap: anywhere; }
+#inspector-catalog-status:empty { display: none; }
+.inspector-buttons { margin-top: 1rem; }
+
+#node-inspector button,
+.inspect-node {
+    padding: .4rem .65rem;
+    border: 1px solid var(--apfa-border);
+    border-radius: var(--apfa-radius);
+    background: white;
+    color: var(--apfa-primary);
+    font: inherit;
+    cursor: pointer;
+}
+
+#node-inspector .inspector-apply { background: var(--apfa-primary); color: white; }
+.inspector-step-actions .inspect-node { margin-inline-start: auto; }
+.inspector-row-actions { padding: .25rem; }
+.inspector-row-actions .node-role-badge { margin-bottom: .25rem; }
+
+.node-role-badge {
+    display: inline-block;
+    max-width: 100%;
+    border: 1px solid var(--apfa-border);
+    border-radius: 1rem;
+    padding: .15rem .5rem;
+    background: var(--apfa-bg);
+    color: var(--apfa-primary);
+    font-size: .75rem;
+    overflow-wrap: anywhere;
+}
+.node-role-badge[hidden] { display: none; }

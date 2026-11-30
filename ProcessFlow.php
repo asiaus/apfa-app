@@ -347,7 +347,7 @@ if ($preview) {
 <style> 
 
 <?php 
-$fileList = array( 'apfa.css', 'container-0-home.css', 'container-1-navbar.css', 'container-2-sidebar.css', 'container-8-modal.css', 'container-6-table.css', 'container-7-svg-button.css', 'container-9-workspace.css');
+$fileList = array( 'apfa.css', 'container-0-home.css', 'container-1-navbar.css', 'container-2-sidebar.css', 'container-8-modal.css', 'container-6-table.css', 'container-7-svg-button.css', 'container-9-workspace.css', 'container-10-drawer.css');
 
 $dirPath = 'css/';
 foreach($fileList as $fileName)
@@ -366,6 +366,7 @@ if (($node_graphics_css->status ?? null) === "success" && is_string($node_graphi
 </style>
 
 <script src="https://ajax.googleapis.com/ajax/libs/jquery/3.5.1/jquery.min.js"></script>
+<script src="<?= e(dirname($designer) . '/js/node-inspector.js') ?>"></script>
 
 </head>
 
@@ -597,13 +598,14 @@ if (($node_graphics_css->status ?? null) === "success" && is_string($node_graphi
                 <th><strong>Location Next Box</strong></th>
                 <th><strong>Location Next Box<br>(False)</strong></th>
                 <th><strong>Condition</strong><br>(gateway, JSON rule)</th>
+                <th>Role</th>
             </tr>';
 
         foreach ($activities as $row)
         {
             //$row = (object)$row;
             echo '
-            <tr id="row_id-'.e($row->id).'">
+            <tr id="row_id-'.e($row->id).'" data-role-key="'.e($row->role_key ?? '').'" data-role-label="'.e($row->role ?? '').'">
                 <td style="border: 0px; background-color: rgba(0,0,0,0);">';
             if ($row->id <> 0 && $row->id <> BPMN::MAX_INT_ID) echo $svg_delete;
             echo '
@@ -681,8 +683,14 @@ if (($node_graphics_css->status ?? null) === "success" && is_string($node_graphi
                 // UC-07: declarative rule for the TRUE branch (see APFALib/Runtime/ConditionEvaluator.php).
                 echo '<input type="text" class="condition-expr" id="condition_expr-'.e($row->id).'" name="condition_expr-'.e($row->id).'" maxlength="512" placeholder="e.g. '.e(CONDITION_PLACEHOLDER).'" value="'.e($row->condition_expr ?? '').'" />';
             }
-            echo '</td>
-            </tr>';
+            echo '</td><td class="inspector-row-actions">';
+            if ($row->id != 0 && $row->id != BPMN::MAX_INT_ID) {
+                $roleKey = $row->role_key ?? '';
+                echo '<span class="node-role-badge" title="'.e($roleKey).'"'.($roleKey === '' ? ' hidden' : '').'>'
+                    .e($row->role ?? $row->role_key ?? '').'</span>'
+                    .'<button type="button" class="inspect-node" aria-haspopup="dialog">Inspect</button>';
+            }
+            echo '</td></tr>';
         }        
         echo '</tbody>
     </table></br>';
@@ -700,6 +708,7 @@ if (($node_graphics_css->status ?? null) === "success" && is_string($node_graphi
     </details>
     </section>
 </main>
+<?php if ($hasProcess) { require __DIR__ . '/partials/node-inspector.php'; } ?>
 
 <script>
 const MAX_INT_ID = <?= (int) BPMN::MAX_INT_ID ?>;
@@ -789,7 +798,11 @@ function nodeRows(context_tbody)
 
 function createNodeList(context_tbody)
 {
-    return nodeRows(context_tbody).map(function(){ return createNodeFromRow(this); }).get();
+    return nodeRows(context_tbody).map(function(){
+        const node = createNodeFromRow(this);
+        if (this.dataset.roleChanged === 'true') { node.role_key = this.dataset.roleKey || null; }
+        return node;
+    }).get();
 }
 
 $(document).ready(function(){
@@ -1009,10 +1022,11 @@ $(document).ready(function(){
             }
         }).always(() => submit.prop('disabled', false));
     });
-    $('#is_gateway-0, #is_gateway-' + MAX_INT_ID + ', .read-only table :input').prop('disabled', true);
+    $('#is_gateway-0, #is_gateway-' + MAX_INT_ID + ', .read-only table input, .read-only table select').prop('disabled', true);
     var selected_node_id = null;
     let previewTimer;
     let previewRequest;
+    let diagramSelectionTimer;
     let writing = false;
 
     function destinationLabel(name, gateway) {
@@ -1060,7 +1074,12 @@ $(document).ready(function(){
                     $('#title-' + id).val(this.value);
                     tableChanged();
                 });
-            card.append($('<div>', {class: 'step-kind'}).text(gateway ? 'Decision' : 'Manual task'));
+            card.append($('<div>', {class: 'inspector-step-actions'}).append(
+                $('<span>', {class: 'step-kind', text: gateway ? 'Decision' : 'Manual task'}),
+                $('<span>', {class: 'node-role-badge', hidden: !this.dataset.roleKey,
+                    text: this.dataset.roleLabel || this.dataset.roleKey || '', title: this.dataset.roleKey || ''}),
+                $('<button>', {type: 'button', class: 'inspect-node', 'aria-haspopup': 'dialog', text: 'Inspect'})
+            ));
             card.append($('<label>').text(gateway ? 'Question' : 'Step name').append(title));
             const destinations = $('<div>', {class: 'step-destinations'});
             for (const name of ['next_activity_id', ...(gateway ? ['next_activity_id_on_false'] : [])]) {
@@ -1231,6 +1250,10 @@ $(document).ready(function(){
         row.append($('<td>').append(is_gateway ? directionSelect('flow_direction_on_false', id, 270) : null));
         row.append($('<td>').append(is_gateway ? $('<input>', {type: 'text', 'class': 'condition-expr', id: 'condition_expr-' + id,
             name: 'condition_expr-' + id, maxlength: 512, placeholder: 'e.g. ' + CONDITION_PLACEHOLDER, value: ''}) : null));
+        row.append($('<td>', {class: 'inspector-row-actions'}).append(
+            $('<span>', {class: 'node-role-badge', hidden: true}),
+            $('<button>', {type: 'button', class: 'inspect-node', 'aria-haspopup': 'dialog', text: 'Inspect'})
+        ));
         return row;
     }
 
@@ -1353,9 +1376,16 @@ $(document).ready(function(){
         }
     }
 
-    $("#content-flow-chart").on("click", ".process-box", function(){
-        var id = parseInt(this.id.replace(/^node/, ''), 10);
-        selectNode(id, 'diagram');
+    $("#content-flow-chart").on("click", ".process-box", function(event){
+        const id = Number(this.id.slice(4));
+        clearTimeout(diagramSelectionTimer);
+        selectNode(id);
+        if (event.detail < 2) {
+            // Keep the node under the pointer while a second click can open its inspector.
+            diagramSelectionTimer = setTimeout(() => {
+                if (selected_node_id === id) { selectNode(id, 'diagram'); }
+            }, 500);
+        }
     });
 
     context_tbody.on("click focusin", "tr[id^=row_id-]", function(event){
@@ -1573,6 +1603,7 @@ $(document).ready(function(){
         return apfaWrite('saveProcessData', payload, "Save failed")
         .done(function(){
             deleted_node_ids = [];
+            nodeRows(context_tbody).removeAttr('data-role-changed');
             if (!HAS_DRAFT) { $('#process-state').text('Draft'); }
             HAS_DRAFT = true;
             setDirty(false);
@@ -1667,6 +1698,18 @@ $(document).ready(function(){
     $("#publish-process").click(func_publish);
 
     renderSteps();
+    if (PROCESS_ID !== null) {
+        initNodeInspector({
+            chart: document.getElementById('content-flow-chart'),
+            getRow: id => id === 0 || id === MAX_INT_ID ? null : rowForNode(id)[0],
+            getTitle: row => rowField(row, 'title'),
+            isGateway: row => rowField(row, 'is_gateway') === '1',
+            selectNode,
+            tableChanged,
+            canOpen: () => !writing,
+            catalogUrl: APFA_API_BASE_URL + '/Process/getAvailableRoles/' + encodeURIComponent(TENANT_ID),
+        });
+    }
     if (!READ_ONLY) { renderValidation(validateTable()); }
     setDirty(false);
 
