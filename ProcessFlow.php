@@ -4,6 +4,7 @@ declare(strict_types=1);
 // Never let PHP warnings reach the page.
 ini_set('display_errors', '0');
 ini_set('log_errors', '1');
+header('Cache-Control: private, no-store');
 
 // BPMN constants are loaded locally. Fetching and eval()-ing code from the API is gone (S3).
 require_once dirname(__DIR__) . '/bootstrap.php';
@@ -14,6 +15,7 @@ use APFA\Api\ServiceRegistry;
 use APFA\Engine\Auth\AuthenticationException;
 use APFA\Engine\Auth\AuthRequest;
 use APFA\Engine\Auth\AuthorizationException;
+use APFA\Engine\ProcessNotFoundException;
 use APFA\Engine\ProcessRepository;
 use APFA\Engine\BPMN;
 
@@ -24,15 +26,7 @@ $creator_login = CreatorSession::isEnabled();
 $csrf_token = null;
 if ($creator_login) {
     CreatorSession::start();
-    if (!CreatorSession::isAuthenticated()) {
-        CreatorSession::close();
-        $login_url = rtrim(str_replace('\\', '/', dirname((string) ($_SERVER['SCRIPT_NAME'] ?? '/apfa-app/ProcessFlow.php'))), '/') . '/login.php';
-        $script = (string) ($_SERVER['SCRIPT_NAME'] ?? '');
-        $return_to = $script . (string) ($_SERVER['PATH_INFO'] ?? '');
-        header('Location: ' . $login_url . '?next=' . rawurlencode($return_to), true, 303);
-        exit;
-    }
-    $csrf_token = CreatorSession::csrfToken();
+    $csrf_token = CreatorSession::isAuthenticated() ? CreatorSession::csrfToken() : null;
     CreatorSession::close();
 }
 
@@ -106,6 +100,15 @@ try {
 } catch (AuthenticationException | AuthorizationException) {
     // The public reference library is available without a Creator principal.
 }
+if ($creator_login && $csrf_token === null && $principal === null
+    && !$libraryPreview && $tenant_id !== ProcessRepository::LIBRARY_TENANT) {
+    $script = (string) ($_SERVER['SCRIPT_NAME'] ?? '/apfa-app/ProcessFlow.php');
+    $login_url = rtrim(str_replace('\\', '/', dirname($script)), '/') . '/login.php';
+    $return_to = $script . (string) ($_SERVER['PATH_INFO'] ?? '');
+    $query = (string) ($_SERVER['QUERY_STRING'] ?? '');
+    header('Location: ' . $login_url . '?next=' . rawurlencode($return_to . ($query === '' ? '' : '?' . $query)), true, 303);
+    exit;
+}
 $controller = new ProcessController(null, $principal);
 $canEditWorkspace = $tenant_id !== null && $tenant_id !== ProcessRepository::LIBRARY_TENANT
     && $controller->canWriteTenant($tenant_id);
@@ -113,17 +116,18 @@ $sourceTenant = $libraryPreview ? ProcessRepository::LIBRARY_TENANT : $tenant_id
 if (isset($_GET['source'])) {
     $sourceTenant = to_tenant_id($_GET['source']);
     if ($sourceTenant === null || $sourceTenant === ProcessRepository::LIBRARY_TENANT
-        || !$principal?->canAccessTenant($sourceTenant)) {
+        || !$controller->canReadTenant($sourceTenant)) {
         http_response_code(403);
         exit('Source tenant access denied');
     }
 }
 $orgPreview = isset($_GET['source']);
 $readOnly = $libraryPreview || $orgPreview || $selectedVersion !== null
-    || ($principal !== null && !$canEditWorkspace) || $tenant_id === ProcessRepository::LIBRARY_TENANT;
+    || !$canEditWorkspace;
 $designer = (string) $_SERVER['SCRIPT_NAME'];
 $tree = $controller->libraryTree();
-$workspace = $canEditWorkspace ? $controller->workspace($tenant_id, $process_id ?? 0) : null;
+$workspace = $tenant_id !== null && $controller->canReadTenant($tenant_id)
+    ? $controller->workspace($tenant_id, $process_id ?? 0) : null;
 $usableFolder = static fn (array $item): bool => !$item['is_executable']
     && ($item['is_public_pool'] || in_array($tenant_id, $item['folder_tenants'], true));
 $categories = [];
@@ -147,7 +151,7 @@ function renderLibrary(array $items, string $base, bool $workspace, array $activ
         if ($manage) {
             echo ' <button type="button" class="rename-library-process" data-process-id="' . e($item['id'])
                 . '" data-process-name="' . e($item['name']) . '" aria-label="' . e('Rename ' . $item['name'])
-                . '" title="Rename process">&#x270E;</button>';
+                . '" title="Rename workflow">&#x270E;</button>';
         }
         if (!$workspace && !$item['is_executable']) {
             echo $item['is_public_pool'] ? ' <small>Standard</small>' : ' <small>Org</small>';
@@ -206,6 +210,18 @@ function libraryPath(array $items, ?int $id): array
     return [];
 }
 
+function standardTemplates(array $items): array
+{
+    $templates = [];
+    foreach ($items as $item) {
+        if ($item['is_executable'] && $item['is_public_pool'] && $item['can_clone']) {
+            $templates[] = $item;
+        }
+        array_push($templates, ...standardTemplates($item['children']));
+    }
+    return $templates;
+}
+
 $editableOrganizations = $controller->organizationIds();
 $unrestrictedOrganizations = $principal !== null && $principal->tenantIds === null;
 $organizationLabels = json_decode((string) apfa_env('APFA_TENANT_LABELS', ''), true);
@@ -221,7 +237,7 @@ if ($unrestrictedOrganizations) {
 $organizations = [];
 foreach ($editableOrganizations as $id) {
     $id = to_tenant_id(is_int($id) ? (string) $id : $id);
-    if ($id !== null && $id !== ProcessRepository::LIBRARY_TENANT) {
+    if ($id !== null && $controller->canReadTenant($id)) {
         $label = $organizationLabels[$id] ?? null;
         $organizations[$id] = is_string($label) && trim($label) !== '' ? trim($label) : 'Organization ' . $id;
     }
@@ -232,8 +248,6 @@ $entryPath = libraryPath($preview ? $tree : ($workspace['tree'] ?? []), $process
 $referencePath = $entryPath === [] ? libraryPath($tree, $process_id) : $entryPath;
 $entry = $referencePath === [] ? null : $referencePath[count($referencePath) - 1];
 $activePath = array_column($entryPath, 'id');
-$headerOrganization = $libraryPreview ? ($organizations[$tenant_id] ?? $tenant_id)
-    : ($organizations[$sourceTenant] ?? $sourceTenant);
 $sourceVersion = $selectedVersion;
 $hasSourceVersion = false;
 if (!$libraryPreview) {
@@ -255,32 +269,33 @@ if (!$libraryPreview) {
 }
 $canClone = $canEditWorkspace && $entry !== null && ($libraryPreview ? $entry['can_clone'] : $hasSourceVersion);
 $workspaceUrl = $designer . '/' . rawurlencode((string) $tenant_id) . '/';
+$workspaceHome = $tenant_id === null ? $designer : $workspaceUrl . '0';
+$hasProcess = $process_id !== null;
 $first_activity = BPMN::MAX_INT_ID;
 $activeVersion = null;
 $activities_data = array();
 
 if (!is_null($tenant_id) && !is_null($process_id))
 {
-    // D1: the creator loads through the active getProcessData endpoint, with drafts overlaid,
-    // so what was saved as a draft is what is shown.
-    $response = file_get_contents($internal_api_base_url.'/Process/getProcessData/'.rawurlencode((string) $sourceTenant).'/'.$process_id . ($libraryPreview ? '' : '/' . ($selectedVersion ?? 'draft')), false, stream_context_create(['http' => ['ignore_errors' => true]]));
-    $response_data = json_decode((string) $response);
-
-    if (($response_data->status ?? null) === "success")
-    {
-        $activeVersion = isset($response_data->data->version) ? (int) $response_data->data->version : null;
-        $first_activity = $response_data->data->first_node ?? BPMN::MAX_INT_ID;
-        $node_list = $response_data->data->node_list ?? null;
-        $activities_data = is_array($node_list) ? $node_list : [];
-        usort($activities_data, static fn (object $a, object $b): int =>
-            [$a->editor_order ?? PHP_INT_MAX, $a->id] <=> [$b->editor_order ?? PHP_INT_MAX, $b->id]);
+    try {
+        $definition = $controller->readProcess($sourceTenant, $process_id,
+            $selectedVersion === null && $sourceVersion === 'draft', $selectedVersion);
+    } catch (AuthenticationException | AuthorizationException | ProcessNotFoundException $error) {
+        if ($error instanceof AuthenticationException) {
+            header('WWW-Authenticate: Bearer realm="apfa"');
+        }
+        http_response_code(match (true) {
+            $error instanceof AuthenticationException => 401,
+            $error instanceof AuthorizationException => 403,
+            default => 404,
+        });
+        exit(e($error->getMessage()));
     }
-    else
-    {
-        echo '<script language="javascript">';
-        echo 'alert('.js('Error in fetching process data: '.($response_data->status ?? 'error').': '.($response_data->message ?? 'no response')).')';
-        echo '</script>';
-    }
+    $activeVersion = $definition->version;
+    $first_activity = $definition->start_node->next_node->id;
+    $activities_data = array_map(static fn (array $row): object => (object) $row, $definition->raw_node_list);
+    usort($activities_data, static fn (object $a, object $b): int =>
+        [$a->editor_order ?? PHP_INT_MAX, $a->id] <=> [$b->editor_order ?? PHP_INT_MAX, $b->id]);
 }
 elseif (!is_null($process_id))
 {
@@ -310,19 +325,29 @@ $context_options = array(
             			'content' => $data)
 			);
 
-$http = (string) file_get_contents($url, false, stream_context_create($context_options));
+$http = $hasProcess ? (string) file_get_contents($url, false, stream_context_create($context_options)) : '';
+
+$processState = $activeVersion === null ? 'Draft' :
+    (($workspace['has_draft'] ?? false) && !$readOnly ? 'Draft' : 'Published') . ' · v' . $activeVersion;
+if ($preview) {
+    $processState = 'Read-only preview';
+} elseif ($readOnly) {
+    $processState .= ' · Read-only';
+}
 
 ?>
 
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
+<title>Personal workspace · APFA</title>
+<meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="data:,">
 <style> 
 
 <?php 
-$fileList = array( 'apfa.css', 'container-0-home.css', 'container-1-navbar.css', 'container-2-sidebar.css', 'container-8-modal.css', 'container-6-table.css', 'container-7-svg-button.css');
+$fileList = array( 'apfa.css', 'container-0-home.css', 'container-1-navbar.css', 'container-2-sidebar.css', 'container-8-modal.css', 'container-6-table.css', 'container-7-svg-button.css', 'container-9-workspace.css');
 
 $dirPath = 'css/';
 foreach($fileList as $fileName)
@@ -395,24 +420,30 @@ if (($node_graphics_css->status ?? null) === "success" && is_string($node_graphi
 ?>
 
 <div class="top-bar">
-    <strong class="creator-breadcrumb"><?= e(implode(' › ', array_filter([
-        $headerOrganization, ...array_column($referencePath, 'name')
-    ]))) ?: 'APFA Process Designer' ?></strong>
-    <?php if ($libraryPreview || $orgPreview): ?><span><?= $libraryPreview ? 'Reference library preview' : 'Organization process preview' ?></span>
-    <?php else: ?><label>Version <select id="version-switch">
-        <option value=""><?= ($workspace['has_draft'] ?? false) ? 'Draft' : 'Edit process' ?></option>
+    <button type="button" id="toggle-navigation" aria-controls="workspace-navigation" aria-expanded="true">Hide navigation</button>
+    <a class="workspace-brand" href="<?= e($workspaceHome) ?>"><strong>APFA</strong> Personal workspace</a>
+    <?php if ($hasProcess && !$preview): ?><details><summary>Versions</summary><div class="versions-menu"><label>Open version <select id="version-switch">
+        <option value=""><?= ($workspace['has_draft'] ?? false) ? 'Draft' : 'Edit workflow' ?></option>
         <?php foreach ($workspace['versions'] ?? [] as $version): ?>
         <option value="<?= e($version) ?>" <?= (int)$version === $selectedVersion ? 'selected' : '' ?>>Published v<?= e($version) ?></option>
         <?php endforeach; ?>
-    </select></label><?php endif; ?>
-    <?php if ($readOnly): ?><span>Read-only</span><?php endif; ?>
+    </select></label>
+    <?php if ($canClone): ?><button type="button" id="copy-process">Make a copy</button><?php endif; ?>
+    </div></details><?php endif; ?>
+    <?php if ($creator_login): ?>
+    <form class="sign-out-form" method="post" action="<?= e(rtrim(str_replace('\\', '/', dirname($designer)), '/') . '/login.php') ?>">
+        <input type="hidden" name="csrf_token" value="<?= e($csrf_token) ?>">
+        <input type="hidden" name="action" value="logout">
+        <button type="submit" id="sign-out">Sign out</button>
+    </form>
+    <?php endif; ?>
 </div>
-<div class="left-bar">
-    <h3>Your Process Library</h3>
+<div class="left-bar" id="workspace-navigation" role="navigation" aria-label="Workspace">
+    <h2>Your workflows</h2>
     <?php if ($organizations || $unrestrictedOrganizations): ?>
-    <label class="organization-picker">Organization
+    <label class="organization-picker">Workspace
         <select id="organization-switch">
-            <?php if (!isset($organizations[$tenant_id])): ?><option value="" selected disabled>Choose an organization</option><?php endif; ?>
+            <?php if (!isset($organizations[$tenant_id])): ?><option value="" selected disabled>Choose a workspace</option><?php endif; ?>
             <?php foreach ($organizations as $id => $label): ?>
             <option value="<?= e($id) ?>"<?= (string) $id === $tenant_id ? ' selected' : '' ?>><?= e($label) ?></option>
             <?php endforeach; ?>
@@ -420,20 +451,37 @@ if (($node_graphics_css->status ?? null) === "success" && is_string($node_graphi
         </select>
     </label>
     <?php endif; ?>
-    <button type="button" id="new-process"<?= $canEditWorkspace ? '' : ' hidden' ?>>+ New Process</button>
-    <button type="button" id="new-category"<?= $canEditWorkspace ? '' : ' hidden' ?>>+ New Category (L1/L2)</button>
+    <?php foreach ($workspace['processes'] ?? [] as $process): ?>
+        <a href="<?= e($workspaceUrl . $process['id']) ?>"<?= !$preview && $process_id === $process['id'] ? ' aria-current="page"' : '' ?>><?= e($process['name']) ?></a>
+    <?php endforeach; ?>
+    <details class="secondary-panel" id="manage-workspace">
+    <summary>Process hierarchy and version history</summary>
+    <button type="button" id="new-category"<?= $canEditWorkspace ? '' : ' hidden' ?>>Add process or sub-process</button>
     <?php renderLibrary($workspace['tree'] ?? [], $workspaceUrl, true, $preview ? [] : $activePath, $sourceTenant, $activeVersion, $organizations); ?>
-    <h3>Reference Process Library:</h3>
+    </details>
+    <details class="secondary-panel" id="template-library"<?= $preview ? ' open' : '' ?>>
+    <summary>Template library</summary>
+    <?php $templates = standardTemplates($tree); ?>
+    <?php foreach ($templates as $template): ?>
+        <a class="standard-template" href="<?= e($workspaceUrl . $template['id'] . '?library=1') ?>"<?= $libraryPreview && $process_id === $template['id'] ? ' aria-current="page"' : '' ?>><?= e($template['name']) ?></a>
+    <?php endforeach; ?>
+    <?php if (!$templates): ?><p>No standard templates available.</p><?php endif; ?>
+    <details><summary>Browse by process</summary>
     <?php renderLibrary($tree, $workspaceUrl, false, $preview ? $activePath : [], $sourceTenant, $activeVersion, $organizations); ?>
+    </details>
+    </details>
 </div>
-<dialog id="process-modal">
+<dialog id="process-modal" aria-labelledby="create-process-heading">
     <form id="create-process">
-        <h2>New Process</h2>
-        <label>Process Name <input name="name" maxlength="255" required></label>
-        <label>L1 Category <select id="process-category" required></select></label>
-        <label id="inline-category-name" hidden>New L1 Category Name <input name="category_name" maxlength="255" disabled></label>
-        <label>L2 Process Group <select name="parent_id" required></select></label>
-        <label id="inline-group-name" hidden>New L2 Process Group Name <input name="group_name" maxlength="255" disabled></label>
+        <h2 id="create-process-heading">Create workflow</h2>
+        <label>Workflow name <input name="name" maxlength="255" required autofocus></label>
+        <details id="choose-folder">
+        <summary>Choose process and sub-process</summary>
+        <label>Process <select id="process-category"></select></label>
+        <label id="inline-category-name" hidden>New process name <input name="category_name" maxlength="255" disabled></label>
+        <label>Sub-process <select name="parent_id"></select></label>
+        <label id="inline-group-name" hidden>New sub-process name <input name="group_name" maxlength="255" disabled></label>
+        </details>
         <button type="button" id="cancel-create">Cancel</button>
         <button type="submit">Create draft</button>
     </form>
@@ -441,15 +489,15 @@ if (($node_graphics_css->status ?? null) === "success" && is_string($node_graphi
 
 <dialog id="category-modal">
     <form id="create-category">
-        <h2>New Category</h2>
+        <h2>Add process or sub-process</h2>
         <label>Level <select name="process_level">
-            <option value="1">L1 Category</option>
-            <option value="2">L2 Process Group</option>
+            <option value="1">Process</option>
+            <option value="2">Sub-process</option>
         </select></label>
-        <label id="category-parent" hidden>Parent L1 Category <select name="parent_id" disabled></select></label>
+        <label id="category-parent" hidden>Parent process <select name="parent_id" disabled></select></label>
         <label>Name <input name="name" maxlength="255" required></label>
         <button type="button" data-close-dialog>Cancel</button>
-        <button type="submit">Create category</button>
+        <button type="submit">Add to hierarchy</button>
     </form>
 </dialog>
 
@@ -466,50 +514,77 @@ if (($node_graphics_css->status ?? null) === "success" && is_string($node_graphi
 
 <dialog id="rename-process-modal">
     <form id="rename-process">
-        <h2>Rename Process</h2>
+        <h2>Rename workflow</h2>
         <input type="hidden" name="process_id">
-        <label>Process Name <input name="name" maxlength="255" required></label>
+        <label>Workflow name <input name="name" maxlength="255" required></label>
         <button type="button" data-close-dialog>Cancel</button>
-        <button type="submit">Rename process</button>
+        <button type="submit">Rename workflow</button>
     </form>
 </dialog>
 
 <dialog id="clone-modal">
     <form id="clone-process">
-        <h2>Clone Process</h2>
-        <label>Process Name <input name="name" maxlength="255" required></label>
+        <h2>Use this template</h2>
+        <label>Workflow name <input name="name" maxlength="255" required></label>
         <button type="button" id="cancel-clone">Cancel</button>
         <button type="submit">Create draft</button>
     </form>
 </dialog>
 
-<div id="content-area-0" class="content-area <?= $readOnly ? 'read-only' : '' ?>">
-    <div style="position: sticky; top:20px; left:10px; z-index:2;">
-	<?= $svg_chart_refresh /* static markup defined above, no user data */ ?>
+<main id="content-area-0" class="content-area <?= $readOnly ? 'read-only' : '' ?>">
+    <div class="workspace-actions">
+        <button type="button" id="new-process" class="primary"<?= $canEditWorkspace ? '' : ' hidden' ?>>Create workflow</button>
+        <button type="button" id="browse-templates">Start from a template</button>
+    </div>
+    <?php if (!$hasProcess): ?>
+    <section class="empty-workspace">
+        <h1><?= empty($workspace['processes']) ? 'Create your first workflow' : 'Personal workspace' ?></h1>
+        <p><?= empty($workspace['processes']) ? 'Name a procedure you do regularly, then add the steps and decisions that make it repeatable.' : 'Open one of your workflows to continue, or create a new one.' ?></p>
+    </section>
+    <?php endif; ?>
+    <section<?= $hasProcess ? '' : ' hidden' ?>>
+    <h1><?= e($entry['name'] ?? 'Process') ?></h1>
+    <div class="workspace-actions">
+        <span class="process-state" id="process-state"><?= e($processState) ?></span>
+        <?php if (!$preview && $selectedVersion !== null && $canEditWorkspace): ?>
+        <a href="<?= e($workspaceUrl . $process_id) ?>"><?= ($workspace['has_draft'] ?? false) ? 'Open draft' : 'Edit workflow' ?></a>
+        <?php endif; ?>
 <?php $no_target = (is_null($tenant_id) || is_null($process_id)) ? ' disabled title="Open ProcessFlow.php/{tenant_id}/{process_id} first"' : ''; ?>
 	<button type="button" id="save-draft" class="button"<?= $no_target ?>>Save draft</button>
-	<button type="button" id="publish-process" class="button"<?= $no_target ?>>Publish</button>
-	<button type="button" id="clone-from-library" class="button"<?= $canClone ? '' : ' hidden' ?>>Clone Process</button>
-	<span id="dirty-flag" class="dirty-flag" hidden>Unsaved changes</span>
-<?php if ($creator_login): ?>
-	<form method="post" action="<?= e(rtrim(str_replace('\\', '/', dirname((string) ($_SERVER['SCRIPT_NAME'] ?? '/apfa-app/ProcessFlow.php'))), '/') . '/login.php') ?>" style="display:inline">
-	    <input type="hidden" name="csrf_token" value="<?= e($csrf_token) ?>">
-	    <input type="hidden" name="action" value="logout">
-	    <button type="submit" id="sign-out" class="button">Sign out</button>
-	</form>
-<?php endif; ?>
-	<button type="button" id="problem-count" class="problem-count" hidden title="Show the problems under the chart"></button>
+	<button type="button" id="publish-process" class="primary"<?= $no_target ?>>Publish</button>
+	<button type="button" id="clone-from-library" class="primary"<?= $canClone && $preview ? '' : ' hidden' ?>>Use this template</button>
+	<span id="dirty-flag" class="dirty-flag" role="status" hidden>Unsaved changes</span>
+        <span id="save-status" role="status"></span>
+	<button type="button" id="problem-count" class="problem-count" hidden title="Show validation issues"></button>
     </div>
-    <div id="content-flow-chart" class="flow-container-outer">
-        <span><!--?php print_r($links);?--></span>
-        <?php 
-        echo $http;
-        //var_dump($process);
-        ?>
+    <div id="validation-banner" class="validation-banner" role="status" tabindex="-1" hidden></div>
+    <div class="editor-columns">
+    <section class="preview-panel" aria-labelledby="preview-heading">
+    <div class="section-heading">
+        <h2 id="preview-heading">Process preview</h2>
+        <label class="preview-toggle"><input type="checkbox" id="show-full-workflow"> Show full workflow</label>
     </div>
+    <div id="preview-status" role="status"></div>
+    <div id="content-flow-chart" class="flow-container-outer" tabindex="0" aria-label="Scrollable process diagram"><?= $http ?></div>
+    </section>
+    <section class="steps-panel" aria-labelledby="steps-heading">
+        <div class="section-heading">
+            <h2 id="steps-heading">Steps</h2>
+            <details id="add-step"<?= $readOnly ? ' hidden' : '' ?>>
+                <summary>Add step</summary>
+                <button type="button" id="add-manual">Manual task</button>
+                <button type="button" id="add-decision">Decision</button>
+            </details>
+        </div>
+        <div id="step-start"></div>
+        <ol id="work-steps"></ol>
+    </section>
+    </div>
+    <details id="advanced-editor">
+    <summary>Advanced controls</summary>
+    <div class="advanced-table">
+    <?php if (!$readOnly): ?><?= $svg_chart_refresh ?><?php endif; ?>
     <?php
-        echo '<div id="validation-banner" class="validation-banner" role="status" aria-live="polite" hidden></div>';
-        echo "<p><span style=\"color: #2a55cc;\"> Activities:</br></span></p>";
         echo '<table id="table-activities">
         <tbody id="tbody-activities">
             <tr id="title-row">
@@ -621,7 +696,10 @@ if (($node_graphics_css->status ?? null) === "success" && is_string($node_graphi
         <svg class="button" width="36" height="36"><use xlink:href="#gateway-add"></use></svg>
         <div class="suggestion-box">Add gateway at the end</div>
     </div>
-</div>
+    </div>
+    </details>
+    </section>
+</main>
 
 <script>
 const MAX_INT_ID = <?= (int) BPMN::MAX_INT_ID ?>;
@@ -633,7 +711,8 @@ const SOURCE_TENANT = <?= js($sourceTenant) ?>;
 const SOURCE_VERSION = <?= js($sourceVersion) ?>;
 const SOURCE_NAME = <?= js($entry['name'] ?? '') ?>;
 const WORKSPACE_NAMES = <?= js(array_column($workspace['processes'] ?? [], 'name')) ?>;
-const HAS_DRAFT = <?= js($workspace['has_draft'] ?? false) ?>;
+let HAS_DRAFT = <?= js($workspace['has_draft'] ?? false) ?>;
+const READ_ONLY = <?= js($readOnly) ?>;
 const FOLDERS = <?= js($categories) ?>;
 // Per-session CSRF token (null when a host application handles sign-in). Not a credential:
 // the API also needs the HttpOnly session cookie, which scripts cannot read.
@@ -714,7 +793,7 @@ function createNodeList(context_tbody)
 }
 
 $(document).ready(function(){
-    context_tbody = $("div#content-area-0").find("tbody");
+    context_tbody = $("#tbody-activities");
     const linkInputs = () => context_tbody.find('input[name^="next_activity_id-"], input[name^="next_activity_id_on_false-"]');
 
     function useStableTargets() {
@@ -741,6 +820,37 @@ $(document).ready(function(){
     node_list = createNodeList(context_tbody);
     max_node_id = 0;
     var dirty = false;
+    const navigation = document.getElementById('workspace-navigation');
+    const navigationToggle = document.getElementById('toggle-navigation');
+    function setNavigationExpanded(expanded) {
+        navigation.hidden = !expanded;
+        navigationToggle.setAttribute('aria-expanded', String(expanded));
+        navigationToggle.textContent = expanded ? 'Hide navigation' : 'Show navigation';
+    }
+    try {
+        setNavigationExpanded(sessionStorage.getItem('apfa.navigationCollapsed') !== 'true');
+    } catch { /* Navigation still works when storage is unavailable. */ }
+    navigationToggle.addEventListener('click', () => {
+        setNavigationExpanded(navigation.hidden);
+        try { sessionStorage.setItem('apfa.navigationCollapsed', String(navigation.hidden)); }
+        catch { /* The choice applies to the current page. */ }
+    });
+    const titleBar = document.querySelector('.top-bar');
+    const previewPanel = document.querySelector('.preview-panel');
+    const updateStickyOffsets = () => {
+        document.documentElement.style.setProperty('--workspace-header-height', titleBar.offsetHeight + 'px');
+        document.documentElement.style.setProperty('--workspace-preview-height', previewPanel.offsetHeight + 'px');
+    };
+    const stickyObserver = new ResizeObserver(updateStickyOffsets);
+    stickyObserver.observe(titleBar);
+    stickyObserver.observe(previewPanel);
+    updateStickyOffsets();
+    $('#browse-templates').click(() => {
+        setNavigationExpanded(true);
+        const library = document.getElementById('template-library');
+        library.open = true;
+        library.querySelector('summary').focus();
+    });
     $('#version-switch').on('change', function () {
         location.assign(location.pathname + (this.value ? '?version=' + encodeURIComponent(this.value) : ''));
     });
@@ -755,29 +865,47 @@ $(document).ready(function(){
         if (newLabel) { select.append(new Option(newLabel, 'new')); }
     }
     function showFolderField(label, show) {
-        $(label).prop('hidden', !show).find(':input').prop({ disabled: !show, required: show });
+        const field = $(label).prop('hidden', !show);
+        const folder = field.closest('#choose-folder');
+        field.find(':input').prop({ disabled: !show, required: show && (!folder.length || folder.prop('open')) });
     }
     function updateGroups() {
         const category = FOLDERS.find(folder => String(folder.id) === categorySelect.val());
         showFolderField('#inline-category-name', !category);
         groupSelect.prop('disabled', !category);
-        fillFolders(groupSelect, category?.children ?? [], 'Create a new L2 group');
+        fillFolders(groupSelect, category?.children ?? [], 'Create a new sub-process');
         showFolderField('#inline-group-name', groupSelect.val() === 'new');
     }
-    fillFolders(categorySelect, FOLDERS, 'Create a new L1 category');
+    fillFolders(categorySelect, FOLDERS, 'Create a new process');
     fillFolders(standaloneParent, FOLDERS);
-    const standardCategory = FOLDERS.find(folder => folder.is_public_pool && folder.children.length);
-    if (standardCategory) { categorySelect.val(String(standardCategory.id)); }
+    const defaultCategory = FOLDERS.find(folder => folder.children.some(group => !group.is_public_pool))
+        ?? FOLDERS.find(folder => folder.children.length);
+    const defaultGroup = defaultCategory?.children.find(group => !group.is_public_pool)
+        ?? defaultCategory?.children[0];
+    if (defaultCategory) { categorySelect.val(String(defaultCategory.id)); }
     categorySelect.on('change', updateGroups);
     groupSelect.on('change', () => showFolderField('#inline-group-name', groupSelect.val() === 'new'));
     updateGroups();
+    if (defaultGroup) { groupSelect.val(String(defaultGroup.id)); }
+    $('#choose-folder').on('toggle', function () {
+        $(this).find('input').each((_, input) => { input.required = this.open && !input.disabled; });
+    });
     $('#new-process').click(() => document.querySelector('#process-modal').showModal());
     $('#cancel-create').click(() => document.querySelector('#process-modal').close());
     $('#create-process').submit(function (event) {
         event.preventDefault();
-        const data = Object.fromEntries(new FormData(this));
-        data.tenant_id = TENANT_ID;
-        if (data.parent_id === 'new') { data.parent_id = categorySelect.val(); }
+        let data = {name: this.elements.name.value, tenant_id: TENANT_ID};
+        if (this.querySelector('#choose-folder').open) {
+            data = {...data, ...Object.fromEntries(new FormData(this))};
+            if (data.parent_id === 'new') { data.parent_id = categorySelect.val(); }
+        } else if (defaultGroup) {
+            data.parent_id = defaultGroup.id;
+        } else {
+            const personal = FOLDERS.find(folder => folder.name === 'Personal');
+            if (personal) { data.parent_id = personal.id; }
+            else { data.category_name = 'Personal'; }
+            data.group_name = 'My processes';
+        }
         const submit = $(this).find(':submit').prop('disabled', true);
         apfaWrite('createProcess', data, 'Create failed').done(result => {
             location.assign(<?= js($designer) ?> + '/' + encodeURIComponent(data.tenant_id) + '/' + result.data.process_id);
@@ -794,7 +922,7 @@ $(document).ready(function(){
         data.tenant_id = TENANT_ID;
         data.process_level = Number(data.process_level);
         const submit = $(this).find(':submit').prop('disabled', true);
-        apfaWrite('createCategory', data, 'Create category failed')
+        apfaWrite('createCategory', data, 'Add to hierarchy failed')
             .done(() => location.reload()).always(() => submit.prop('disabled', false));
     });
     $('#organization-switch').on('change', function () {
@@ -883,6 +1011,82 @@ $(document).ready(function(){
     });
     $('#is_gateway-0, #is_gateway-' + MAX_INT_ID + ', .read-only table :input').prop('disabled', true);
     var selected_node_id = null;
+    let previewTimer;
+    let previewRequest;
+    let writing = false;
+
+    function destinationLabel(name, gateway) {
+        if (!gateway) { return 'What happens next?'; }
+        return name === 'next_activity_id_on_false' ? 'If the answer is no' : 'If the answer is yes';
+    }
+
+    function destinationField(id, name, label) {
+        const select = $('<select>', {'data-link': name, disabled: READ_ONLY})
+            .on('change', function () { $('#' + name + '-' + id).val(this.value).trigger('change'); });
+        return $('<label>').text(label).append(select);
+    }
+
+    function syncStepFields() {
+        const rows = nodeRows(context_tbody).get();
+        const names = rows.map((row, index) => rowField(row, 'title').trim() || 'Unnamed step ' + (index + 1));
+        $('#step-start, #work-steps .work-step').each(function () {
+            const id = Number(this.dataset.node ?? 0);
+            const row = rowForNode(id);
+            $(this).find('.step-name').val(rowField(row, 'title'));
+            $(this).find('select[data-link]').each(function () {
+                const target = rowField(row, this.dataset.link);
+                $(this).empty().append(new Option('Choose a destination', ''));
+                rows.forEach((_, index) => {
+                    const name = names[index];
+                    const label = names.indexOf(name) === names.lastIndexOf(name) ? name : name + ' (step ' + (index + 1) + ')';
+                    this.add(new Option(label, index + 1));
+                });
+                this.add(new Option('Finish process', MAX_INT_ID));
+                this.value = target || '';
+                if (this.selectedIndex === -1) { this.value = ''; }
+            });
+        });
+    }
+
+    function renderSteps() {
+        $('#step-start').empty().append(destinationField(0, 'next_activity_id', 'First step'));
+        const list = $('#work-steps').empty();
+        nodeRows(context_tbody).each(function () {
+            const id = stableNodeId(this);
+            const gateway = rowField(this, 'is_gateway') === '1';
+            const card = $('<li>', {class: 'work-step', 'data-node': id});
+            const title = $('<input>', {type: 'text', class: 'step-name', maxlength: 255, readonly: READ_ONLY})
+                .on('input', function () {
+                    $('#title-' + id).val(this.value);
+                    tableChanged();
+                });
+            card.append($('<div>', {class: 'step-kind'}).text(gateway ? 'Decision' : 'Manual task'));
+            card.append($('<label>').text(gateway ? 'Question' : 'Step name').append(title));
+            const destinations = $('<div>', {class: 'step-destinations'});
+            for (const name of ['next_activity_id', ...(gateway ? ['next_activity_id_on_false'] : [])]) {
+                destinations.append(destinationField(id, name, destinationLabel(name, gateway)));
+                if (!READ_ONLY) {
+                    const caption = gateway
+                        ? (name === 'next_activity_id_on_false' ? 'Insert on no branch' : 'Insert on yes branch')
+                        : 'Insert after this step';
+                    const insertMenu = $('<details>', {class: 'step-insert'}).append($('<summary>').text(caption));
+                    for (const [kind, isDecision] of [['Manual task', false], ['Decision', true]]) {
+                        insertMenu.append($('<button>', {type: 'button', text: kind}).on('click', () => {
+                            insertOnLink($('#' + name + '-' + id), isDecision, true);
+                        }));
+                    }
+                    destinations.append(insertMenu);
+                }
+            }
+            list.append(card.append(destinations));
+        });
+        syncStepFields();
+        if (selected_node_id !== null) { selectNode(selected_node_id); }
+    }
+
+    $('#work-steps').on('focusin click', '.work-step', function () {
+        if (selected_node_id !== Number(this.dataset.node)) { selectNode(Number(this.dataset.node), 'table'); }
+    });
 
     // A new id is one higher than any id in the table or removed in this session, so it is
     // never reused before the next save (UC-06).
@@ -898,12 +1102,31 @@ $(document).ready(function(){
     function setDirty(value) {
         dirty = value;
         $("#dirty-flag").prop("hidden", !value);
+        if (value) { $('#save-status').empty(); }
+        $('#publish-process').prop('disabled', writing || (!HAS_DRAFT && !dirty));
+    }
+
+    function setWriting(value) {
+        writing = value;
+        $('#save-draft').prop('disabled', value);
+        $('#publish-process').prop('disabled', value || (!HAS_DRAFT && !dirty));
+        $('#content-area-0 .editor-columns, #advanced-editor').prop('inert', value);
     }
 
     function tableChanged() {
         node_list = createNodeList(context_tbody);
         setDirty(true);
-        renderValidation(validateTable());
+        syncStepFields();
+        const problems = validateTable();
+        renderValidation(problems);
+        clearTimeout(previewTimer);
+        previewRequest?.abort();
+        if (problems.length) {
+            $('#preview-status').text('Showing the last preview. Fix the highlighted issues to update it.');
+        } else {
+            $('#preview-status').text('Updating preview…');
+            previewTimer = setTimeout(func_refresh_chart, 300);
+        }
     }
 
     func_on_change = function(){
@@ -916,6 +1139,7 @@ $(document).ready(function(){
                 row.children().eq(index).replaceWith(cell);
                 wireRow(cell);
             }
+            renderSteps();
         }
         tableChanged();
     };
@@ -958,6 +1182,7 @@ $(document).ready(function(){
         cur_row.remove();
         if (cur_node.id && deleted_node_ids.indexOf(cur_node.id) < 0) deleted_node_ids.push(cur_node.id);
         sequenceActivities();
+        renderSteps();
         tableChanged();
     };
 
@@ -1014,14 +1239,18 @@ $(document).ready(function(){
         row.find(".svg-button.delete").click(func_delete);
         row.find(".svg-button.activity-add").click(func_add_activity);
         row.find(".svg-button.gateway-add").click(func_add_gateway);
+        if (!READ_ONLY) {
+            row.find('.svg-button').each(function () {
+                $(this).attr({role: 'button', tabindex: '0', 'aria-label': $(this).find('.suggestion-box').text()});
+            });
+        }
     }
 
     // UC-06: the "+" buttons sit right after a next-node input. The new node gets the next free id,
     // its row goes right after the clicked row, the clicked link now points to it, and it points
     // to the old target (on both branches for a gateway).
-    function insertOnLink(button, is_gateway) {
-        var link_input = $(button).prevAll("input").first();
-        var cur_row = $(button).closest("tr");
+    function insertOnLink(link_input, is_gateway, simple = false) {
+        var cur_row = link_input.closest("tr");
         if (link_input.length === 0 || cur_row.length === 0) { return; }
         var id = nextNodeId();
         useStableTargets();
@@ -1031,30 +1260,35 @@ $(document).ready(function(){
         cur_row.after(new_row);
         wireRow(new_row);
         sequenceActivities();
+        renderSteps();
         tableChanged();
         selectNode(id, 'table');
-        new_row.find("#title-" + id).focus().select();
+        if (simple) { $('#work-steps [data-node="' + id + '"] .step-name').focus().select(); }
+        else { new_row.find("#title-" + id).focus().select(); }
     }
 
     // The large buttons under the table append a node at the end of the flow: every link that
     // pointed to END now points to the new node, which points to END.
-    function appendBeforeEnd(is_gateway) {
+    function appendBeforeEnd(is_gateway, simple = false) {
         var id = nextNodeId();
         useStableTargets();
         linkInputs().each(function(){
             if (parseInt(this.value, 10) === MAX_INT_ID) { this.value = id; }
         });
-        var new_row = buildNodeRow(id, is_gateway, MAX_INT_ID, MAX_INT_ID);
+        var new_row = buildNodeRow(id, is_gateway, MAX_INT_ID, simple && is_gateway ? '' : MAX_INT_ID);
+        if (simple) { new_row.find('[name^="title-"]').val(is_gateway ? 'Is the work ready?' : 'New task'); }
         context_tbody.children("#row_id-" + MAX_INT_ID).before(new_row);
         wireRow(new_row);
         sequenceActivities();
+        renderSteps();
         tableChanged();
         selectNode(id, 'table');
-        new_row.find("#title-" + id).focus().select();
+        if (simple) { $('#work-steps [data-node="' + id + '"] .step-name').focus().select(); }
+        else { new_row.find("#title-" + id).focus().select(); }
     }
 
-    func_add_activity = function(){ insertOnLink(this, false); };
-    func_add_gateway = function(){ insertOnLink(this, true); };
+    func_add_activity = function(){ insertOnLink($(this).prevAll('input').first(), false); };
+    func_add_gateway = function(){ insertOnLink($(this).prevAll('input').first(), true); };
 
     // ---------------------------------------------------------------------------------------
     // UC-12: two-way selection between the diagram (#node{id}) and the table (#row_id-{id}).
@@ -1067,7 +1301,32 @@ $(document).ready(function(){
         selected_node_id = null;
         $("#content-flow-chart .process-box.apfa-selected").removeClass("apfa-selected");
         context_tbody.children("tr.apfa-selected").removeClass("apfa-selected");
+        $('#work-steps .apfa-selected').removeClass('apfa-selected');
+        $('#content-flow-chart .preview-dimmed').removeClass('preview-dimmed');
     }
+
+    function updatePreviewFocus() {
+        const chart = document.getElementById('content-flow-chart');
+        const focusId = chart.querySelector('#node' + selected_node_id)
+            && !document.getElementById('show-full-workflow').checked ? selected_node_id : null;
+        const neighbors = new Set([focusId]);
+        // The rendered IDs pair each segment and arrowhead with its endpoints.
+        // Read the displayed graph so an invalid edit cannot change the last valid preview's focus.
+        for (const link of chart.querySelectorAll('[id^="link"]')) {
+            const endpoints = /^link(?:arr_)?(\d+)_(\d+)_[12]$/.exec(link.id);
+            if (!endpoints) { continue; }
+            const from = Number(endpoints[1]);
+            const to = Number(endpoints[2]);
+            const connected = from === focusId || to === focusId;
+            if (connected) { neighbors.add(from); neighbors.add(to); }
+            link.classList.toggle('preview-dimmed', focusId !== null && !connected);
+        }
+        for (const box of chart.querySelectorAll('.process-box')) {
+            box.classList.toggle('preview-dimmed', focusId !== null && !neighbors.has(Number(box.id.slice(4))));
+        }
+    }
+
+    $('#show-full-workflow').on('change', updatePreviewFocus);
 
     // from: 'diagram' scrolls the table to the row; 'table' scrolls the diagram to the box.
     function selectNode(id, from) {
@@ -1078,8 +1337,12 @@ $(document).ready(function(){
         var box = $("#content-flow-chart").find("#node" + id);
         row.addClass("apfa-selected");
         box.addClass("apfa-selected");
-        if (from === 'diagram' && row.length) {
-            row[0].scrollIntoView({block: 'center', behavior: 'smooth'});
+        updatePreviewFocus();
+        const card = $('#work-steps [data-node="' + id + '"]').addClass('apfa-selected');
+        if (from === 'diagram') {
+            const step = id === 0 ? document.getElementById('step-start') : card[0];
+            const target = $('#advanced-editor').prop('open') ? row[0] : step;
+            target?.scrollIntoView({block: 'center', inline: 'nearest'});
         }
         if (from === 'table' && box.length) {
             var chart = document.getElementById("content-flow-chart");
@@ -1131,35 +1394,35 @@ $(document).ready(function(){
                 condition: rowField(this, 'condition_expr')
             };
         });
-        var label = function(id){ return (nodes[id] && nodes[id].title ? '"' + nodes[id].title + '" (' + id + ')' : 'Node ' + id); };
+        var label = function(id){ return nodes[id]?.title ? '“' + nodes[id].title + '”' : 'Step ' + id; };
         var exists = function(id){ return id === MAX_INT_ID || nodes[id] !== undefined; };
 
         var first = $("#next_activity_id-0").val();
         var first_id = (first === undefined || first === '') ? null : Number(first);
         if (first_id === null || isNaN(first_id)) {
-            problems.push({node: null, text: 'START has no next node.'});
+            problems.push({node: 0, field: 'next_activity_id', text: 'Choose the first step.'});
         } else if (!exists(first_id)) {
-            problems.push({node: null, text: 'START points to node ' + first_id + ', which does not exist.'});
+            problems.push({node: 0, field: 'next_activity_id', text: 'Choose an existing step to start the process.'});
         }
 
         Object.keys(nodes).forEach(function(key){
             var id = parseInt(key, 10), n = nodes[key];
-            if (n.next === null || isNaN(n.next)) {
-                problems.push({node: id, text: label(id) + ' has no next node (Next Id is empty).'});
-            } else if (!exists(n.next)) {
-                problems.push({node: id, text: label(id) + ' points to node ' + n.next + ', which does not exist.'});
+            if (!n.title.trim()) {
+                problems.push({node: id, text: 'Give ' + label(id) + ' a name.'});
+            }
+            if (!exists(n.next)) {
+                problems.push({node: id, field: 'next_activity_id', text: label(id) + ': Choose what happens '
+                    + (n.is_gateway ? 'if the answer is yes.' : 'next.')});
             }
             if (n.is_gateway) {
-                if (n.next_on_false === null || isNaN(n.next_on_false)) {
-                    problems.push({node: id, text: 'Gateway ' + label(id) + ' has no FALSE branch (Next Id (False) is empty).'});
-                } else if (!exists(n.next_on_false)) {
-                    problems.push({node: id, text: 'Gateway ' + label(id) + ' FALSE branch points to node ' + n.next_on_false + ', which does not exist.'});
+                if (!exists(n.next_on_false)) {
+                    problems.push({node: id, field: 'next_activity_id_on_false', text: label(id) + ': Choose what happens if the answer is no.'});
                 }
                 if (n.condition !== undefined && n.condition.trim() !== '') {
                     var rule = null;
                     try { rule = JSON.parse(n.condition); } catch (e) { rule = null; }
                     if (rule === null || typeof rule !== 'object' || Array.isArray(rule)) {
-                        problems.push({node: id, text: 'Gateway ' + label(id) + ' condition is not a JSON rule object, e.g. ' + CONDITION_PLACEHOLDER});
+                        problems.push({node: id, field: 'condition_expr', text: label(id) + ': Fix the condition rule in Advanced controls, or clear it for a manual decision.'});
                     }
                 }
             }
@@ -1178,31 +1441,43 @@ $(document).ready(function(){
         Object.keys(nodes).forEach(function(key){
             var id = parseInt(key, 10);
             if (!seen[id]) {
-                problems.push({node: id, text: label(id) + ' cannot be reached from START.'});
+                problems.push({node: id, text: label(id) + ': Choose this as the first step or connect another step to it.'});
             }
         });
         return problems;
     }
 
-    // The banner sits right under the sticky chart, so it is in view at the top of the page.
-    function showBanner() { window.scrollTo({top: 0, behavior: 'smooth'}); }
+    function showBanner() { $('#validation-banner').trigger('focus'); }
     $("#problem-count").click(showBanner);
 
     // problems: [{node: id|null, text}]. Clicking a problem selects its node.
     function renderValidation(problems, heading) {
         var banner = $("#validation-banner").empty().removeClass("ok warn");
+        $('#work-steps, #step-start').find('[aria-invalid]').removeAttr('aria-invalid');
         $("#problem-count").text(problems.length + (problems.length === 1 ? ' problem' : ' problems')).prop("hidden", problems.length === 0);
         if (problems.length === 0) {
-            banner.addClass("ok").text(heading || "Ready to publish: no problems found in the table.").prop("hidden", false);
+            banner.addClass("ok").text(heading || '').prop("hidden", !heading);
             return;
         }
         banner.addClass("warn").prop("hidden", false);
-        banner.append($('<strong>').text(heading || (problems.length + (problems.length === 1 ? ' problem' : ' problems') + ' to fix before publishing:')));
+        banner.append($('<strong>').text(heading || 'Fix these issues before publishing'));
         var list = $('<ul>');
         problems.forEach(function(p){
-            var item = $('<li>').text(p.text);
+            var item = $('<li>');
             if (p.node !== null && p.node !== undefined) {
-                item.addClass("clickable").attr("title", "Show this node").on("click", function(){ selectNode(activityIds.get(p.node), 'table'); });
+                const id = p.node === 0 ? 0 : activityIds.get(p.node);
+                const card = id === 0 ? $('#step-start') : $('#work-steps [data-node="' + id + '"]');
+                const field = card.find(p.field ? '[data-link="' + p.field + '"]' : '.step-name');
+                field.attr('aria-invalid', 'true');
+                item.append($('<button>', {type: 'button', text: p.text}).on('click', () => {
+                    selectNode(id, 'diagram');
+                    if (p.field === 'condition_expr') {
+                        $('#advanced-editor').prop('open', true);
+                        $('#condition_expr-' + id).trigger('focus');
+                    } else { field.trigger('focus'); }
+                }));
+            } else {
+                item.text(p.text);
             }
             list.append(item);
         });
@@ -1214,9 +1489,12 @@ $(document).ready(function(){
         renderValidation((errors || []).map(function(e){
             var key = e.node_key !== undefined ? e.node_key : e.from;
             var id = parseInt(key, 10);
-            var where = (key === undefined) ? '' : ('Node ' + key + ': ');
-            return {node: Number(rowField(rowForNode(id), 'id')) || null, text: where + (e.message || e.code)
-                + (e.to !== undefined ? ' (' + e.to + ')' : '')};
+            const title = rowField(rowForNode(id), 'title');
+            const node = title === undefined ? null : Number(rowField(rowForNode(id), 'id'));
+            if (e.code === 'invalid_condition' && node !== null) {
+                return {node, field: 'condition_expr', text: '“' + title + '”: Fix the condition rule in Advanced controls, or clear it for a manual decision.'};
+            }
+            return {node, text: (title ? '“' + title + '”: ' : '') + (e.message || e.code)};
         }), heading);
         if (!errors || errors.length === 0) {
             $("#validation-banner").removeClass("ok").addClass("warn");
@@ -1229,17 +1507,18 @@ $(document).ready(function(){
             {id: 0, next_activity_id: stableTarget($('#next_activity_id-0').val()) || MAX_INT_ID},
             ...node_list
         ]);
-        $.post(APFA_API_BASE_URL + '/Process/getProcessDiagram', acTVTs_json, function(){} ,"html")
-	    .done(function(result, status, xhr)
-	    {
-		$("div.flow-container-outer").empty().append(result);
-		if (selected_node_id !== null) { selectNode(selected_node_id, 'table'); }   // keep the selection on the new chart
-		var dangling = xhr.getResponseHeader('X-APFA-Dangling-Links');
-		renderValidation(validateTable());
-		alert("Chart Refreshed \n\nResult: " + status + "\n xhr Status: " + xhr.status + " " + xhr.statusText
-		      + (dangling ? "\n\n" + dangling + " link(s) point to missing nodes and are drawn to END: see the warnings above the chart." : ""));
-	    })
-            .fail(function(xhr, status, error){alert("Inconsistent Data:\n\n" + status + " " + error + " " + xhr.status + " " + xhr.statusText)});
+        previewRequest?.abort();
+        previewRequest = $.ajax({
+            url: APFA_API_BASE_URL + '/Process/getProcessDiagram',
+            method: 'POST', contentType: 'application/json', dataType: 'html', data: acTVTs_json
+        }).done(function (result, status, xhr) {
+            $('#content-flow-chart').empty().append(result);
+            if (selected_node_id !== null) { selectNode(selected_node_id, 'table'); }
+            $('#preview-status').text(xhr.getResponseHeader('X-APFA-Dangling-Links')
+                ? 'Some missing destinations are shown as Finish process.' : '');
+        }).fail(function (xhr, status) {
+            if (status !== 'abort') { $('#preview-status').text('Could not update preview. The last preview is still shown.'); }
+        });
     };
 
     // POST a JSON write to the API with the session's CSRF token. A 401 means the login session
@@ -1294,26 +1573,27 @@ $(document).ready(function(){
         return apfaWrite('saveProcessData', payload, "Save failed")
         .done(function(){
             deleted_node_ids = [];
+            if (!HAS_DRAFT) { $('#process-state').text('Draft'); }
+            HAS_DRAFT = true;
             setDirty(false);
         });
     }
 
     func_save_draft = function(){
-        if (TENANT_ID === null || PROCESS_ID === null) {
-            alert("Open ProcessFlow.php/{tenant_id}/{process_id} to save.");
-            return;
-        }
-        saveDraft().done(function(result){
-            alert(result.message || "Saved");
-            if (!HAS_DRAFT) { location.reload(); }
-        });
+        if (TENANT_ID === null || PROCESS_ID === null || writing) { return; }
+        const firstSave = !HAS_DRAFT;
+        setWriting(true);
+        saveDraft().done(function(){
+            $('#save-status').text('Draft saved');
+            if (firstSave) { location.reload(); }
+        }).always(() => setWriting(false));
     };
 
     // UC-13: check the table first and stop with the problems listed in the banner; the server
     // validates the saved draft again (links, FALSE branches, reachability, conditions).
     // Unsaved edits are saved as the draft before publishing, after the user agrees.
     func_publish = function(){
-        if (TENANT_ID === null || PROCESS_ID === null) { return; }
+        if (TENANT_ID === null || PROCESS_ID === null || writing) { return; }
         var problems = validateTable();
         renderValidation(problems);
         if (problems.length) {
@@ -1321,22 +1601,22 @@ $(document).ready(function(){
             return;
         }
         var question = dirty
-            ? "The table has unsaved changes. Save them as the draft and publish process " + PROCESS_ID + "?"
-            : "Publish the saved draft of process " + PROCESS_ID + "?";
+            ? "Save your changes and publish this process?"
+            : "Publish this draft?";
         if (!confirm(question)) { return; }
+        setWriting(true);
         var publish = function(){
             apfaWrite('publishProcess', {tenant_id: TENANT_ID, process_id: PROCESS_ID}, "Publish failed")
             .done(function(result){
                 renderValidation([], "Published" + (result.data && result.data.version ? " as version " + result.data.version : "") + ".");
-                alert(result.message || "Published");
                 location.assign(location.pathname + '?version=' + encodeURIComponent(result.data.version));
-            });
+            }).always(() => setWriting(false));
         };
-        if (dirty) { saveDraft().done(publish); } else { publish(); }
+        if (dirty) { saveDraft().done(publish).fail(() => setWriting(false)); } else { publish(); }
     };
 
     const cloneModal = document.querySelector('#clone-modal');
-    $('#clone-from-library').click(() => {
+    $('#clone-from-library, #copy-process').click(() => {
         const names = new Set(WORKSPACE_NAMES.map(name => name.toLowerCase()));
         let name = SOURCE_NAME;
         if (SOURCE_TENANT === TENANT_ID || names.has(name.toLowerCase())) {
@@ -1364,25 +1644,31 @@ $(document).ready(function(){
         }).always(() => submit.prop('disabled', false));
     });
 
-    context_tbody.find("select, input").change(func_on_change);
-
-    $(".content-area .svg-button.delete").click(func_delete);
-
-    $(".content-area .svg-button.activity-add").click(func_add_activity);
-
-    $(".content-area .svg-button.gateway-add").click(func_add_gateway);
-
-    $(".content-area .svg-button.chart-refresh").click(func_refresh_chart);
+    wireRow(context_tbody);
+    $(".content-area .svg-button.chart-refresh").attr({role: 'button', tabindex: '0', 'aria-label': 'Refresh preview'}).click(func_refresh_chart);
+    $('#advanced-editor').on('keydown', '.svg-button[role="button"]', function (event) {
+        if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            this.click();
+        }
+    });
 
     $("#append-activity").click(function(){ appendBeforeEnd(false); });
 
     $("#append-gateway").click(function(){ appendBeforeEnd(true); });
 
+    $('#add-manual, #add-decision').click(function () {
+        $('#add-step').prop('open', false);
+        appendBeforeEnd(this.id === 'add-decision', true);
+    });
+
     $("#save-draft").click(func_save_draft);
 
     $("#publish-process").click(func_publish);
 
-    renderValidation(validateTable());
+    renderSteps();
+    if (!READ_ONLY) { renderValidation(validateTable()); }
+    setDirty(false);
 
     $(window).on("beforeunload", function(){ return dirty ? true : undefined; });
 });
