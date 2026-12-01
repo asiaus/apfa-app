@@ -1,0 +1,19 @@
+.mailbox-form {
+    display: grid;
+    gap: 0.85rem;
+    max-width: 32rem;
+}
+
+.mailbox-form label {
+    display: grid;
+    gap: 0.35rem;
+}
+
+.mailbox-form :is(input, select) {
+    width: 100%;
+    padding: 0.5rem;
+}
+
+.mailbox-form button {
+    justify-self: start;
+}

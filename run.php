@@ -1,0 +1,142 @@
+<?php
+declare(strict_types=1);
+
+ini_set('display_errors', '0');
+header('Cache-Control: private, no-store');
+require dirname(__DIR__) . '/bootstrap.php';
+
+use APFA\Api\Auth\CreatorSession;
+use APFA\Api\Auth\StudioSession;
+use APFA\Api\Auth\WorkflowPolicy;
+use APFA\Api\ServiceRegistry;
+use APFA\Engine\Auth\AuthenticationException;
+use APFA\Engine\Auth\AuthorizationException;
+use APFA\Engine\Auth\AuthRequest;
+use APFA\Engine\NodeGraphics;
+use APFA\Engine\ProcessRepository;
+
+function e(mixed $value): string
+{
+    return htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+}
+
+try {
+    $tenant = ProcessRepository::requireTenantId($_GET['tenant'] ?? apfa_env('APFA_DEFAULT_TENANT_ID'));
+} catch (InvalidArgumentException) {
+    http_response_code(400);
+    exit('Choose a workspace.');
+}
+$hostBootstrap = apfa_env('APFA_HOST_BOOTSTRAP');
+if ($hostBootstrap !== null) {
+    require $hostBootstrap;
+}
+try {
+    $principal = ServiceRegistry::authProvider()->authenticate(
+        AuthRequest::fromGlobals($_SERVER, $_COOKIE, '/Creator/myRuns'));
+} catch (AuthenticationException) {
+    if (CreatorSession::isEnabled()) {
+        $next = (string) ($_SERVER['SCRIPT_NAME'] ?? '/apfa-app/run.php') . '?' . ($_SERVER['QUERY_STRING'] ?? '');
+        header('Location: login.php?next=' . rawurlencode($next), true, 303);
+        exit;
+    }
+    http_response_code(401);
+    exit('Sign in through your workspace to view runs and tasks.');
+} catch (AuthorizationException) {
+    http_response_code(403);
+    exit('Workspace access denied.');
+}
+$csrf = StudioSession::csrfToken($principal);
+if ($csrf === null || $tenant === ProcessRepository::LIBRARY_TENANT || !WorkflowPolicy::allows($principal, $tenant, 'read')) {
+    http_response_code(403);
+    exit('Workspace access denied.');
+}
+$api = apfa_api_base_url();
+$workspace = 'ProcessFlow.php/' . rawurlencode($tenant) . '/';
+?>
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Runs / My Tasks · APFA</title>
+    <link rel="stylesheet" href="css/apfa.css">
+    <link rel="stylesheet" href="css/container-11-runs.css">
+    <link rel="stylesheet" href="css/container-12-variables.css">
+    <style><?= str_replace('<', '', (new NodeGraphics())->publishCSS()) ?></style>
+    <script src="js/variable-controls.js" defer></script>
+    <script src="js/run-tracker.js" defer></script>
+</head>
+<body class="run-tracker" data-api="<?= e($api) ?>" data-tenant="<?= e($tenant) ?>" data-csrf="<?= e($csrf) ?>"
+    data-workspace="<?= e($workspace) ?>">
+<header class="tracker-header">
+    <a href="<?= e($workspace . '0') ?>"><strong>APFA</strong> Personal workspace</a>
+    <a href="<?= e('run.php?tenant=' . rawurlencode($tenant)) ?>">Runs / My Tasks</a>
+</header>
+<main class="tracker-main">
+    <h1>Runs / My Tasks</h1>
+    <p id="tracker-status" role="status"></p>
+    <div id="tracker-case" hidden>
+        <h2 id="tracker-case-title" aria-live="polite"></h2>
+        <section id="tracker-failure" class="tracker-card tracker-failure" aria-labelledby="tracker-failure-heading" hidden>
+            <h3 id="tracker-failure-heading">This case stopped</h3>
+            <p id="tracker-failure-cause"></p>
+            <p id="tracker-recovery"></p>
+            <a id="tracker-inspect-step" hidden>Inspect published step</a>
+        </section>
+        <p id="tracker-sample-result" class="tracker-card" role="status" hidden></p>
+        <section id="tracker-quote-summary" class="tracker-card" aria-labelledby="tracker-quote-heading" hidden>
+            <h3 id="tracker-quote-heading">Quote outcome</h3>
+            <p id="tracker-quote-comparison"></p>
+            <p id="tracker-quote-registration"></p>
+        </section>
+        <div class="tracker-case-grid">
+            <section class="tracker-card" aria-labelledby="tracker-position">
+                <h3 id="tracker-position">Where is it?</h3>
+                <p id="tracker-location"></p>
+                <div id="tracker-diagram" class="flow-container-outer" tabindex="0" aria-label="Process diagram"></div>
+                <p id="tracker-diagram-error" role="status"></p>
+            </section>
+            <section id="tracker-current-card" class="tracker-card" aria-labelledby="tracker-current-heading">
+                <h3 id="tracker-current-heading">Current step and next action</h3>
+                <p id="tracker-current"></p>
+                <p id="tracker-waiting-time" hidden></p>
+                <p id="tracker-next-action" hidden></p>
+                <section id="tracker-invitation" aria-labelledby="tracker-invitation-heading" hidden>
+                    <h4 id="tracker-invitation-heading">Email invitation</h4>
+                    <p id="tracker-invitation-recipient"></p>
+                    <p id="tracker-invitation-delivery"></p>
+                    <p id="tracker-invitation-decision"></p>
+                    <button type="button" id="tracker-invitation-resend" hidden>Resend email with a new link</button>
+                </section>
+                <form id="tracker-complete" hidden>
+                    <div id="tracker-output-fields" class="studio-fields"></div>
+                    <label for="tracker-notes">Notes (optional)</label>
+                    <textarea id="tracker-notes" maxlength="2000" rows="3"></textarea>
+                    <div class="tracker-completion">
+                        <button type="submit" value="complete">Complete Step</button>
+                        <button type="submit" value="yes" hidden>Yes</button>
+                        <button type="submit" value="no" hidden>No</button>
+                    </div>
+                </form>
+            </section>
+        </div>
+        <details id="tracker-variables" class="tracker-card" hidden>
+            <summary>Variables</summary>
+            <div id="tracker-variable-content"></div>
+        </details>
+        <section class="tracker-card" aria-labelledby="tracker-history-heading">
+            <h3 id="tracker-history-heading">What happened?</h3>
+            <ol id="tracker-history"></ol>
+        </section>
+    </div>
+    <section class="tracker-card" aria-labelledby="tracker-inbox-heading">
+        <h2 id="tracker-inbox-heading">My Tasks</h2>
+        <ul id="tracker-inbox"></ul>
+    </section>
+    <section class="tracker-card" aria-labelledby="tracker-list-heading">
+        <h2 id="tracker-list-heading">My Runs</h2>
+        <ul id="tracker-list"></ul>
+    </section>
+</main>
+</body>
+</html>

@@ -6,6 +6,14 @@ body {
 }
 [hidden] { display: none !important; }
 :focus-visible { outline: 3px solid var(--apfa-primary); outline-offset: 3px; }
+.visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
 body > .top-bar {
     position: sticky;
     top: 0;
@@ -61,6 +69,8 @@ button, .workspace-actions a {
 }
 button:not(:disabled), summary { cursor: pointer; }
 button.primary { background: var(--apfa-primary); color: white; border-color: var(--apfa-primary); font-weight: 600; }
+.practice-run { max-width: 34rem; padding-block: .75rem; }
+.practice-run p { margin: .5rem 0 0; }
 .process-state { background: #e5edf9; border-radius: 1rem; padding: .3rem .65rem; font-size: .9rem; }
 .empty-workspace, .steps-panel, .preview-panel {
     background: white;
@@ -110,7 +120,8 @@ button.primary { background: var(--apfa-primary); color: white; border-color: va
 .step-insert { font-size: .875rem; }
 .step-insert button { margin: .35rem .35rem .1rem 0; }
 .steps-panel [aria-invalid="true"] { border-color: #a34700; }
-div.validation-banner { max-height: none; }
+.step-error { color: #8a3900; font-size: .875rem; margin: .2rem 0 .45rem; overflow-wrap: anywhere; }
+.content-area .validation-banner { max-height: none; overflow-wrap: anywhere; }
 .validation-banner button { padding: .2rem 0; background: transparent; border: 0; text-align: left; color: inherit; text-decoration: underline; }
 div.flow-container-outer { position: relative; height: clamp(100px, 23vh, 265px); overflow: auto; }
 .advanced-table { overflow-x: auto; padding: .5rem; }
@@ -118,6 +129,8 @@ div.flow-container-outer { position: relative; height: clamp(100px, 23vh, 265px)
 #choose-folder summary { margin-bottom: .65rem; }
 .secondary-panel { border-top: 1px solid var(--apfa-border); padding-top: .6rem; }
 @media (max-width: 690px) {
+    body > .top-bar > details { position: static; }
+    .versions-menu { top: 100%; right: 1rem; max-width: calc(100vw - 2rem); box-sizing: border-box; }
     body > .left-bar { position: static; width: auto; border: 0; border-bottom: 1px solid var(--apfa-border); }
     main.content-area { margin-left: 0; }
 }

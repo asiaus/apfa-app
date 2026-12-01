@@ -10,25 +10,23 @@ header('Cache-Control: private, no-store');
 require_once dirname(__DIR__) . '/bootstrap.php';
 
 use APFA\Api\Auth\CreatorSession;
+use APFA\Api\Auth\StudioSession;
 use APFA\Api\Controllers\ProcessController;
 use APFA\Api\ServiceRegistry;
 use APFA\Engine\Auth\AuthenticationException;
 use APFA\Engine\Auth\AuthRequest;
 use APFA\Engine\Auth\AuthorizationException;
+use APFA\Engine\NodeGraphics;
 use APFA\Engine\ProcessNotFoundException;
 use APFA\Engine\ProcessRepository;
+use APFA\Engine\Runtime\Channels\WebhookDestination;
+use APFA\Engine\Runtime\MailboxStore;
 use APFA\Engine\BPMN;
 
 // Standalone installs: the creator needs a login session (APFA_CREATOR_PASSWORD_HASH). Its writes
 // then authenticate with that session cookie plus a CSRF token, never with an API key in JS.
 // Without the setting a host application is expected to sign users in (APFA_HOST_BOOTSTRAP).
 $creator_login = CreatorSession::isEnabled();
-$csrf_token = null;
-if ($creator_login) {
-    CreatorSession::start();
-    $csrf_token = CreatorSession::isAuthenticated() ? CreatorSession::csrfToken() : null;
-    CreatorSession::close();
-}
 
 /** Escape a value for HTML text or a quoted attribute. */
 function e($value): string
@@ -64,8 +62,7 @@ function to_id($value): ?int
 /** Example shown in empty gateway condition fields. */
 const CONDITION_PLACEHOLDER = '{"var":"amount","op":"gt","value":1000}';
 
-$api_base_url = apfa_api_base_url();                    // used by the browser
-$internal_api_base_url = apfa_internal_api_base_url();  // used by this page's server-side calls
+$api_base_url = apfa_api_base_url();
 
 // URL: ProcessFlow.php/{tenant_id}/{process_id}. A single segment is a process id in the
 // tenant named by APFA_DEFAULT_TENANT_ID (D1: the tenant is required by the API).
@@ -100,6 +97,7 @@ try {
 } catch (AuthenticationException | AuthorizationException) {
     // The public reference library is available without a Creator principal.
 }
+$csrf_token = StudioSession::csrfToken($principal);
 if ($creator_login && $csrf_token === null && $principal === null
     && !$libraryPreview && $tenant_id !== ProcessRepository::LIBRARY_TENANT) {
     $script = (string) ($_SERVER['SCRIPT_NAME'] ?? '/apfa-app/ProcessFlow.php');
@@ -133,7 +131,8 @@ $usableFolder = static fn (array $item): bool => !$item['is_executable']
 $categories = [];
 foreach ($tree as $item) {
     if ($item['process_level'] === 1 && $usableFolder($item)) {
-        $item['children'] = array_values(array_filter($item['children'], $usableFolder));
+        $item['children'] = array_values(array_filter($item['children'],
+            static fn (array $child): bool => $child['process_level'] === 2 && $usableFolder($child)));
         $categories[] = $item;
     }
 }
@@ -151,7 +150,7 @@ function renderLibrary(array $items, string $base, bool $workspace, array $activ
         if ($manage) {
             echo ' <button type="button" class="rename-library-process" data-process-id="' . e($item['id'])
                 . '" data-process-name="' . e($item['name']) . '" aria-label="' . e('Rename ' . $item['name'])
-                . '" title="Rename workflow">&#x270E;</button>';
+                . '" title="Rename process">&#x270E;</button>';
         }
         if (!$workspace && !$item['is_executable']) {
             echo $item['is_public_pool'] ? ' <small>Standard</small>' : ' <small>Org</small>';
@@ -316,16 +315,14 @@ $end_activities = array((object)array("id"=>"2147483647", "title"=>"END", "is_ga
 $activities = array_merge($start_activities, $activities_data, $end_activities);
 $json_activities = json_encode($activities);
 
-$url = $internal_api_base_url.'/Process/getProcessDiagram';
-$data = json_encode(array_merge($start_activities, $activities_data), JSON_THROW_ON_ERROR);
-$context_options = array(
-    			'http' => array(
-            			'method'  => 'POST',
-            			'header'  => 'Content-Type: application/json',
-            			'content' => $data)
-			);
-
-$http = $hasProcess ? (string) file_get_contents($url, false, stream_context_create($context_options)) : '';
+$graphics = new NodeGraphics();
+$diagram = '';
+if (isset($definition)) {
+    $definition->associateNodeGraphics($graphics);
+    $definition->drawNodes();
+    $definition->drawLinks($graphics);
+    $diagram = $definition->getNodesHTTP() . $definition->getLinksHTTP();
+}
 
 $processState = $activeVersion === null ? 'Draft' :
     (($workspace['has_draft'] ?? false) && !$readOnly ? 'Draft' : 'Published') . ' · v' . $activeVersion;
@@ -334,6 +331,17 @@ if ($preview) {
 } elseif ($readOnly) {
     $processState .= ' · Read-only';
 }
+$publishedView = !$preview && ($definition->status ?? null) === 'published' && $activeVersion !== null
+    && in_array($activeVersion, $workspace['versions'] ?? [], true);
+$showRunHistory = $publishedView && in_array('parcel_quote', array_column($activities_data, 'browser_run'), true);
+$canRun = $publishedView && $csrf_token !== null && $canEditWorkspace
+    && $activeVersion === max($workspace['versions']);
+$useVariableStart = $canRun && (!$showRunHistory || !empty($definition->variables['inputs']));
+$canRunParcel = $canRun && !$useVariableStart;
+$runTracker = dirname($designer) . '/run.php?tenant=' . rawurlencode((string) $tenant_id);
+$integrations = dirname($designer) . '/integrations.php?tenant=' . rawurlencode((string) $tenant_id);
+$emailSenders = $csrf_token !== null && $tenant_id !== null && $canEditWorkspace
+    ? (MailboxStore::configured()?->list((string) $tenant_id, $principal->id) ?? []) : [];
 
 ?>
 
@@ -348,6 +356,7 @@ if ($preview) {
 
 <?php 
 $fileList = array( 'apfa.css', 'container-0-home.css', 'container-1-navbar.css', 'container-2-sidebar.css', 'container-8-modal.css', 'container-6-table.css', 'container-7-svg-button.css', 'container-9-workspace.css', 'container-10-drawer.css');
+$fileList[] = 'container-12-variables.css';
 
 $dirPath = 'css/';
 foreach($fileList as $fileName)
@@ -355,18 +364,16 @@ foreach($fileList as $fileName)
     include_once(__DIR__.'/'.$dirPath.$fileName);
 }
 
-$node_graphics_css = json_decode((string) file_get_contents($internal_api_base_url.'/NodeGraphicsList/getCSS'));
-if (($node_graphics_css->status ?? null) === "success" && is_string($node_graphics_css->data ?? null))
-{
-    // CSS never contains "<"; dropping it stops a response from closing the <style> element.
-    echo str_replace('<', '', $node_graphics_css->data);
-}
+echo str_replace('<', '', $graphics->publishCSS());
 ?>
 
 </style>
 
 <script src="https://ajax.googleapis.com/ajax/libs/jquery/3.5.1/jquery.min.js"></script>
-<script src="<?= e(dirname($designer) . '/js/node-inspector.js') ?>"></script>
+<script src="<?= e(dirname($designer) . '/js/node-inspector.js?v=mailboxes1') ?>"></script>
+<script src="<?= e(dirname($designer) . '/js/variable-controls.js') ?>"></script>
+<script src="<?= e(dirname($designer) . '/js/variables.js') ?>"></script>
+<?php if ($showRunHistory): ?><script src="<?= e(dirname($designer) . '/js/parcel-runs.js') ?>" defer></script><?php endif; ?>
 
 </head>
 
@@ -423,15 +430,28 @@ if (($node_graphics_css->status ?? null) === "success" && is_string($node_graphi
 <div class="top-bar">
     <button type="button" id="toggle-navigation" aria-controls="workspace-navigation" aria-expanded="true">Hide navigation</button>
     <a class="workspace-brand" href="<?= e($workspaceHome) ?>"><strong>APFA</strong> Personal workspace</a>
+    <?php if ($csrf_token !== null && $tenant_id !== null && $controller->canReadTenant($tenant_id)): ?>
+        <a href="<?= e($runTracker) ?>">Runs / My Tasks</a>
+        <?php if ($canEditWorkspace): ?><a href="<?= e($integrations) ?>">My Integrations</a><?php endif; ?>
+    <?php endif; ?>
+    <?php if ($useVariableStart): ?>
+        <button type="button" id="start-browser-run" class="primary">Run Process</button>
+    <?php endif; ?>
     <?php if ($hasProcess && !$preview): ?><details><summary>Versions</summary><div class="versions-menu"><label>Open version <select id="version-switch">
-        <option value=""><?= ($workspace['has_draft'] ?? false) ? 'Draft' : 'Edit workflow' ?></option>
+        <option value=""><?= ($workspace['has_draft'] ?? false) ? 'Draft' : 'Current process' ?></option>
         <?php foreach ($workspace['versions'] ?? [] as $version): ?>
         <option value="<?= e($version) ?>" <?= (int)$version === $selectedVersion ? 'selected' : '' ?>>Published v<?= e($version) ?></option>
         <?php endforeach; ?>
     </select></label>
     <?php if ($canClone): ?><button type="button" id="copy-process">Make a copy</button><?php endif; ?>
     </div></details><?php endif; ?>
-    <?php if ($creator_login): ?>
+    <?php if ($hasProcess && !$readOnly): ?>
+    <div class="workspace-actions" role="group" aria-label="Draft actions">
+        <button type="button" id="save-draft">Save draft</button>
+        <button type="button" id="publish-process" class="primary">Publish</button>
+    </div>
+    <?php endif; ?>
+    <?php if (($principal?->attributes['auth'] ?? null) === 'creator_session'): ?>
     <form class="sign-out-form" method="post" action="<?= e(rtrim(str_replace('\\', '/', dirname($designer)), '/') . '/login.php') ?>">
         <input type="hidden" name="csrf_token" value="<?= e($csrf_token) ?>">
         <input type="hidden" name="action" value="logout">
@@ -440,7 +460,7 @@ if (($node_graphics_css->status ?? null) === "success" && is_string($node_graphi
     <?php endif; ?>
 </div>
 <div class="left-bar" id="workspace-navigation" role="navigation" aria-label="Workspace">
-    <h2>Your workflows</h2>
+    <h2>Your processes</h2>
     <?php if ($organizations || $unrestrictedOrganizations): ?>
     <label class="organization-picker">Workspace
         <select id="organization-switch">
@@ -456,8 +476,8 @@ if (($node_graphics_css->status ?? null) === "success" && is_string($node_graphi
         <a href="<?= e($workspaceUrl . $process['id']) ?>"<?= !$preview && $process_id === $process['id'] ? ' aria-current="page"' : '' ?>><?= e($process['name']) ?></a>
     <?php endforeach; ?>
     <details class="secondary-panel" id="manage-workspace">
-    <summary>Process hierarchy and version history</summary>
-    <button type="button" id="new-category"<?= $canEditWorkspace ? '' : ' hidden' ?>>Add process or sub-process</button>
+    <summary>Folders and version history</summary>
+    <button type="button" id="new-category"<?= $canEditWorkspace ? '' : ' hidden' ?>>Add folder</button>
     <?php renderLibrary($workspace['tree'] ?? [], $workspaceUrl, true, $preview ? [] : $activePath, $sourceTenant, $activeVersion, $organizations); ?>
     </details>
     <details class="secondary-panel" id="template-library"<?= $preview ? ' open' : '' ?>>
@@ -467,38 +487,38 @@ if (($node_graphics_css->status ?? null) === "success" && is_string($node_graphi
         <a class="standard-template" href="<?= e($workspaceUrl . $template['id'] . '?library=1') ?>"<?= $libraryPreview && $process_id === $template['id'] ? ' aria-current="page"' : '' ?>><?= e($template['name']) ?></a>
     <?php endforeach; ?>
     <?php if (!$templates): ?><p>No standard templates available.</p><?php endif; ?>
-    <details><summary>Browse by process</summary>
+    <details><summary>Browse by folder</summary>
     <?php renderLibrary($tree, $workspaceUrl, false, $preview ? $activePath : [], $sourceTenant, $activeVersion, $organizations); ?>
     </details>
     </details>
 </div>
 <dialog id="process-modal" aria-labelledby="create-process-heading">
     <form id="create-process">
-        <h2 id="create-process-heading">Create workflow</h2>
-        <label>Workflow name <input name="name" maxlength="255" required autofocus></label>
+        <h2 id="create-process-heading">New Process</h2>
+        <label>Process Name <input name="name" maxlength="255" required autofocus></label>
         <details id="choose-folder">
-        <summary>Choose process and sub-process</summary>
-        <label>Process <select id="process-category"></select></label>
-        <label id="inline-category-name" hidden>New process name <input name="category_name" maxlength="255" disabled></label>
-        <label>Sub-process <select name="parent_id"></select></label>
-        <label id="inline-group-name" hidden>New sub-process name <input name="group_name" maxlength="255" disabled></label>
+        <summary>Library / Folders</summary>
+        <label>Category <select id="process-category"></select></label>
+        <label id="inline-category-name" hidden>New category name <input name="category_name" maxlength="255" disabled></label>
+        <label>Group <select name="parent_id"></select></label>
+        <label id="inline-group-name" hidden>New group name <input name="group_name" maxlength="255" disabled></label>
         </details>
         <button type="button" id="cancel-create">Cancel</button>
-        <button type="submit">Create draft</button>
+        <button type="submit" class="primary">Create draft</button>
     </form>
 </dialog>
 
 <dialog id="category-modal">
     <form id="create-category">
-        <h2>Add process or sub-process</h2>
-        <label>Level <select name="process_level">
-            <option value="1">Process</option>
-            <option value="2">Sub-process</option>
+        <h2>Add folder</h2>
+        <label>Folder type <select name="process_level">
+            <option value="1">Category</option>
+            <option value="2">Group</option>
         </select></label>
-        <label id="category-parent" hidden>Parent process <select name="parent_id" disabled></select></label>
+        <label id="category-parent" hidden>Parent category <select name="parent_id" disabled></select></label>
         <label>Name <input name="name" maxlength="255" required></label>
         <button type="button" data-close-dialog>Cancel</button>
-        <button type="submit">Add to hierarchy</button>
+        <button type="submit">Add folder</button>
     </form>
 </dialog>
 
@@ -515,50 +535,62 @@ if (($node_graphics_css->status ?? null) === "success" && is_string($node_graphi
 
 <dialog id="rename-process-modal">
     <form id="rename-process">
-        <h2>Rename workflow</h2>
+        <h2>Rename process</h2>
         <input type="hidden" name="process_id">
-        <label>Workflow name <input name="name" maxlength="255" required></label>
+        <label>Process name <input name="name" maxlength="255" required></label>
         <button type="button" data-close-dialog>Cancel</button>
-        <button type="submit">Rename workflow</button>
+        <button type="submit">Rename process</button>
     </form>
 </dialog>
 
-<dialog id="clone-modal">
+<dialog id="clone-modal" aria-labelledby="clone-process-heading" aria-describedby="copy-description">
     <form id="clone-process">
-        <h2>Use this template</h2>
-        <label>Workflow name <input name="name" maxlength="255" required></label>
+        <h2 id="clone-process-heading">Use this template</h2>
+        <p id="copy-description">Create a separate, editable draft in your workspace.</p>
+        <label>Process name <input name="name" maxlength="255" required autofocus></label>
         <button type="button" id="cancel-clone">Cancel</button>
-        <button type="submit">Create draft</button>
+        <button type="submit" class="primary">Create draft</button>
     </form>
 </dialog>
 
 <main id="content-area-0" class="content-area <?= $readOnly ? 'read-only' : '' ?>">
     <div class="workspace-actions">
-        <button type="button" id="new-process" class="primary"<?= $canEditWorkspace ? '' : ' hidden' ?>>Create workflow</button>
+        <button type="button" id="new-process" class="primary"<?= $canEditWorkspace ? '' : ' hidden' ?>>+ New Process</button>
         <button type="button" id="browse-templates">Start from a template</button>
     </div>
     <?php if (!$hasProcess): ?>
     <section class="empty-workspace">
-        <h1><?= empty($workspace['processes']) ? 'Create your first workflow' : 'Personal workspace' ?></h1>
-        <p><?= empty($workspace['processes']) ? 'Name a procedure you do regularly, then add the steps and decisions that make it repeatable.' : 'Open one of your workflows to continue, or create a new one.' ?></p>
+        <h1><?= empty($workspace['processes']) ? 'No processes yet' : 'Personal workspace' ?></h1>
+        <?php if ($csrf_token !== null && $tenant_id !== null && $tenant_id !== ProcessRepository::LIBRARY_TENANT
+            && $controller->canReadTenant($tenant_id)): ?>
+            <div class="practice-run">
+                <button type="button" class="primary" id="start-sample" aria-describedby="sample-outcome">Try a sample run</button>
+                <p id="sample-outcome">Approve a practice request or send it back, then see the result in the case tracker. The sample uses fictional data and sends nothing outside Studio.</p>
+                <p id="sample-error" role="alert" hidden></p>
+            </div>
+        <?php endif; ?>
+        <p><?= empty($workspace['processes']) ? 'Give a procedure you do regularly a name. Add the steps you follow, then publish it when it’s ready to run.' : 'Open one of your processes to continue, or create a new one.' ?></p>
     </section>
     <?php endif; ?>
     <section<?= $hasProcess ? '' : ' hidden' ?>>
     <h1><?= e($entry['name'] ?? 'Process') ?></h1>
     <div class="workspace-actions">
         <span class="process-state" id="process-state"><?= e($processState) ?></span>
+        <?php if ($hasProcess): ?><button type="button" id="open-studio-variables">Variables</button><?php endif; ?>
         <?php if (!$preview && $selectedVersion !== null && $canEditWorkspace): ?>
-        <a href="<?= e($workspaceUrl . $process_id) ?>"><?= ($workspace['has_draft'] ?? false) ? 'Open draft' : 'Edit workflow' ?></a>
+        <a href="<?= e($workspaceUrl . $process_id) ?>"><?= ($workspace['has_draft'] ?? false) ? 'Open draft' : 'Edit process' ?></a>
         <?php endif; ?>
-<?php $no_target = (is_null($tenant_id) || is_null($process_id)) ? ' disabled title="Open ProcessFlow.php/{tenant_id}/{process_id} first"' : ''; ?>
-	<button type="button" id="save-draft" class="button"<?= $no_target ?>>Save draft</button>
-	<button type="button" id="publish-process" class="primary"<?= $no_target ?>>Publish</button>
+        <?php if ($showRunHistory): ?>
+            <button type="button" id="open-run"<?= $canRunParcel ? ' class="primary"' : '' ?>><?= $canRunParcel ? 'Run' : 'Execution history' ?></button>
+            <?php require __DIR__ . '/partials/parcel-runs.php'; ?>
+        <?php endif; ?>
 	<button type="button" id="clone-from-library" class="primary"<?= $canClone && $preview ? '' : ' hidden' ?>>Use this template</button>
 	<span id="dirty-flag" class="dirty-flag" role="status" hidden>Unsaved changes</span>
         <span id="save-status" role="status"></span>
 	<button type="button" id="problem-count" class="problem-count" hidden title="Show validation issues"></button>
     </div>
-    <div id="validation-banner" class="validation-banner" role="status" tabindex="-1" hidden></div>
+    <div id="validation-banner" class="validation-banner" role="region" aria-label="Process validation" tabindex="-1" hidden></div>
+    <span id="validation-status" class="visually-hidden" role="status"></span>
     <div class="editor-columns">
     <section class="preview-panel" aria-labelledby="preview-heading">
     <div class="section-heading">
@@ -566,15 +598,15 @@ if (($node_graphics_css->status ?? null) === "success" && is_string($node_graphi
         <label class="preview-toggle"><input type="checkbox" id="show-full-workflow"> Show full workflow</label>
     </div>
     <div id="preview-status" role="status"></div>
-    <div id="content-flow-chart" class="flow-container-outer" tabindex="0" aria-label="Scrollable process diagram"><?= $http ?></div>
+    <div id="content-flow-chart" class="flow-container-outer" tabindex="0" aria-label="Scrollable process diagram"><?= $diagram ?></div>
     </section>
     <section class="steps-panel" aria-labelledby="steps-heading">
         <div class="section-heading">
             <h2 id="steps-heading">Steps</h2>
             <details id="add-step"<?= $readOnly ? ' hidden' : '' ?>>
                 <summary>Add step</summary>
-                <button type="button" id="add-manual">Manual task</button>
-                <button type="button" id="add-decision">Decision</button>
+                <button type="button" id="add-manual">Manual Task</button>
+                <button type="button" id="add-decision">Decision (Yes/No)</button>
             </details>
         </div>
         <div id="step-start"></div>
@@ -605,7 +637,8 @@ if (($node_graphics_css->status ?? null) === "success" && is_string($node_graphi
         {
             //$row = (object)$row;
             echo '
-            <tr id="row_id-'.e($row->id).'" data-role-key="'.e($row->role_key ?? '').'" data-role-label="'.e($row->role ?? '').'">
+            <tr id="row_id-'.e($row->id).'" data-role-key="'.e($row->role_key ?? '').'" data-role-label="'.e($row->role ?? '').'"
+                data-browser-run="'.e($row->browser_run ?? '').'" data-hooks="'.e(json_encode($row->hooks ?? [], JSON_THROW_ON_ERROR)).'">
                 <td style="border: 0px; background-color: rgba(0,0,0,0);">';
             if ($row->id <> 0 && $row->id <> BPMN::MAX_INT_ID) echo $svg_delete;
             echo '
@@ -708,7 +741,10 @@ if (($node_graphics_css->status ?? null) === "success" && is_string($node_graphi
     </details>
     </section>
 </main>
-<?php if ($hasProcess) { require __DIR__ . '/partials/node-inspector.php'; } ?>
+<?php if ($hasProcess) {
+    require __DIR__ . '/partials/node-inspector.php';
+    require __DIR__ . '/partials/variables.php';
+} ?>
 
 <script>
 const MAX_INT_ID = <?= (int) BPMN::MAX_INT_ID ?>;
@@ -716,6 +752,10 @@ const APFA_API_BASE_URL = <?= js($api_base_url) ?>;
 const TENANT_ID = <?= js($tenant_id) ?>;
 const PROCESS_ID = <?= js($process_id) ?>;
 const ACTIVE_VERSION = <?= js($activeVersion) ?>;
+let VARIABLE_SETTINGS = <?= js(['inputs' => $definition->variables['inputs'] ?? [],
+    'steps' => (object) ($definition->variables['steps'] ?? [])]) ?>;
+const RUN_INPUTS = VARIABLE_SETTINGS.inputs;
+let variablesChanged = false;
 const SOURCE_TENANT = <?= js($sourceTenant) ?>;
 const SOURCE_VERSION = <?= js($sourceVersion) ?>;
 const SOURCE_NAME = <?= js($entry['name'] ?? '') ?>;
@@ -801,6 +841,7 @@ function createNodeList(context_tbody)
     return nodeRows(context_tbody).map(function(){
         const node = createNodeFromRow(this);
         if (this.dataset.roleChanged === 'true') { node.role_key = this.dataset.roleKey || null; }
+        if (this.dataset.hooksChanged === 'true') { node.hooks = JSON.parse(this.dataset.hooks); }
         return node;
     }).get();
 }
@@ -886,10 +927,10 @@ $(document).ready(function(){
         const category = FOLDERS.find(folder => String(folder.id) === categorySelect.val());
         showFolderField('#inline-category-name', !category);
         groupSelect.prop('disabled', !category);
-        fillFolders(groupSelect, category?.children ?? [], 'Create a new sub-process');
+        fillFolders(groupSelect, category?.children ?? [], 'Create a new group');
         showFolderField('#inline-group-name', groupSelect.val() === 'new');
     }
-    fillFolders(categorySelect, FOLDERS, 'Create a new process');
+    fillFolders(categorySelect, FOLDERS, 'Create a new category');
     fillFolders(standaloneParent, FOLDERS);
     const defaultCategory = FOLDERS.find(folder => folder.children.some(group => !group.is_public_pool))
         ?? FOLDERS.find(folder => folder.children.length);
@@ -935,7 +976,7 @@ $(document).ready(function(){
         data.tenant_id = TENANT_ID;
         data.process_level = Number(data.process_level);
         const submit = $(this).find(':submit').prop('disabled', true);
-        apfaWrite('createCategory', data, 'Add to hierarchy failed')
+        apfaWrite('createCategory', data, 'Could not add folder')
             .done(() => location.reload()).always(() => submit.prop('disabled', false));
     });
     $('#organization-switch').on('change', function () {
@@ -1035,8 +1076,18 @@ $(document).ready(function(){
     }
 
     function destinationField(id, name, label) {
-        const select = $('<select>', {'data-link': name, disabled: READ_ONLY})
-            .on('change', function () { $('#' + name + '-' + id).val(this.value).trigger('change'); });
+        const select = $('<select>', {id: 'step-' + name + '-' + id, 'data-link': name, disabled: READ_ONLY})
+            .on('change', function () {
+                if (id !== 0 && this.value) {
+                    const currentStep = Number(rowField(rowForNode(id), 'id'));
+                    const target = Number(this.value);
+                    const reverse = target < currentStep;
+                    const otherBranch = name === 'next_activity_id_on_false';
+                    const angle = otherBranch ? (reverse ? 225 : 270) : (reverse ? 180 : 0);
+                    $('#' + (otherBranch ? 'flow_direction_on_false-' : 'flow_direction-') + id).val(String(angle));
+                }
+                $('#' + name + '-' + id).val(this.value).trigger('change');
+            });
         return $('<label>').text(label).append(select);
     }
 
@@ -1069,13 +1120,13 @@ $(document).ready(function(){
             const id = stableNodeId(this);
             const gateway = rowField(this, 'is_gateway') === '1';
             const card = $('<li>', {class: 'work-step', 'data-node': id});
-            const title = $('<input>', {type: 'text', class: 'step-name', maxlength: 255, readonly: READ_ONLY})
+            const title = $('<input>', {id: 'step-title-' + id, type: 'text', class: 'step-name', maxlength: 255, readonly: READ_ONLY})
                 .on('input', function () {
                     $('#title-' + id).val(this.value);
                     tableChanged();
                 });
             card.append($('<div>', {class: 'inspector-step-actions'}).append(
-                $('<span>', {class: 'step-kind', text: gateway ? 'Decision' : 'Manual task'}),
+                $('<span>', {class: 'step-kind', text: stepKind(this, gateway)}),
                 $('<span>', {class: 'node-role-badge', hidden: !this.dataset.roleKey,
                     text: this.dataset.roleLabel || this.dataset.roleKey || '', title: this.dataset.roleKey || ''}),
                 $('<button>', {type: 'button', class: 'inspect-node', 'aria-haspopup': 'dialog', text: 'Inspect'})
@@ -1101,6 +1152,16 @@ $(document).ready(function(){
         });
         syncStepFields();
         if (selected_node_id !== null) { selectNode(selected_node_id); }
+    }
+
+    function stepKind(row, gateway) {
+        const hooks = JSON.parse(row.dataset.hooks || '[]');
+        if (gateway) { return hooks.some(hook => hook.channel === 'guest_approval') ? 'Email approval' : 'Decision'; }
+        const automatic = hooks.filter(hook => hook.execution_mode === 'automatic');
+        if (!automatic.length) { return 'Manual task'; }
+        const action = automatic.some(hook => hook.channel === 'webhook') ? 'Webhook'
+            : automatic.some(hook => hook.channel === 'local_record') ? 'Local record' : 'Automatic task';
+        return hooks.some(hook => hook.execution_mode === 'manual') ? action + ' + manual task' : action;
     }
 
     $('#work-steps').on('focusin click', '.work-step', function () {
@@ -1134,6 +1195,10 @@ $(document).ready(function(){
 
     function tableChanged() {
         node_list = createNodeList(context_tbody);
+        $('#work-steps .work-step').each(function () {
+            const row = rowForNode(Number(this.dataset.node))[0];
+            if (row) { $(this).find('.step-kind').text(stepKind(row, rowField(row, 'is_gateway') === '1')); }
+        });
         setDirty(true);
         syncStepFields();
         const problems = validateTable();
@@ -1290,15 +1355,18 @@ $(document).ready(function(){
         else { new_row.find("#title-" + id).focus().select(); }
     }
 
-    // The large buttons under the table append a node at the end of the flow: every link that
-    // pointed to END now points to the new node, which points to END.
+    // Add step extends the last step's main path when it ends the process. Advanced append
+    // retains its existing behavior of inserting before END on all incoming links.
     function appendBeforeEnd(is_gateway, simple = false) {
         var id = nextNodeId();
         useStableTargets();
-        linkInputs().each(function(){
+        const lastRow = nodeRows(context_tbody).last();
+        const lastId = lastRow.length ? stableNodeId(lastRow[0]) : 0;
+        const links = simple ? $('#next_activity_id-' + lastId) : linkInputs();
+        links.each(function(){
             if (parseInt(this.value, 10) === MAX_INT_ID) { this.value = id; }
         });
-        var new_row = buildNodeRow(id, is_gateway, MAX_INT_ID, simple && is_gateway ? '' : MAX_INT_ID);
+        var new_row = buildNodeRow(id, is_gateway, MAX_INT_ID, MAX_INT_ID);
         if (simple) { new_row.find('[name^="title-"]').val(is_gateway ? 'Is the work ready?' : 'New task'); }
         context_tbody.children("#row_id-" + MAX_INT_ID).before(new_row);
         wireRow(new_row);
@@ -1438,11 +1506,11 @@ $(document).ready(function(){
         Object.keys(nodes).forEach(function(key){
             var id = parseInt(key, 10), n = nodes[key];
             if (!n.title.trim()) {
-                problems.push({node: id, text: 'Give ' + label(id) + ' a name.'});
+                problems.push({node: id, field: 'title', text: n.is_gateway ? 'Enter a question for this decision.' : 'Enter a name for this step.'});
             }
             if (!exists(n.next)) {
                 problems.push({node: id, field: 'next_activity_id', text: label(id) + ': Choose what happens '
-                    + (n.is_gateway ? 'if the answer is yes.' : 'next.')});
+                    + (n.is_gateway ? 'if the answer is yes.' : 'next. Select a step or Finish process.')});
             }
             if (n.is_gateway) {
                 if (!exists(n.next_on_false)) {
@@ -1480,11 +1548,16 @@ $(document).ready(function(){
     function showBanner() { $('#validation-banner').trigger('focus'); }
     $("#problem-count").click(showBanner);
 
-    // problems: [{node: id|null, text}]. Clicking a problem selects its node.
+    // Clicking a problem selects the step and focuses the control that needs attention.
     function renderValidation(problems, heading) {
         var banner = $("#validation-banner").empty().removeClass("ok warn");
-        $('#work-steps, #step-start').find('[aria-invalid]').removeAttr('aria-invalid');
-        $("#problem-count").text(problems.length + (problems.length === 1 ? ' problem' : ' problems')).prop("hidden", problems.length === 0);
+        $('#work-steps, #step-start, #advanced-editor').find('[aria-invalid]').removeAttr('aria-invalid aria-describedby');
+        $('.step-error').remove();
+        const count = problems.length + (problems.length === 1 ? ' problem' : ' problems');
+        $("#problem-count").text(count).prop("hidden", problems.length === 0);
+        const status = problems.length ? count + ' to fix before publishing.' : (heading || '');
+        const announcement = $('#validation-status');
+        if (announcement.text() !== status) { announcement.text(status); }
         if (problems.length === 0) {
             banner.addClass("ok").text(heading || '').prop("hidden", !heading);
             return;
@@ -1492,19 +1565,27 @@ $(document).ready(function(){
         banner.addClass("warn").prop("hidden", false);
         banner.append($('<strong>').text(heading || 'Fix these issues before publishing'));
         var list = $('<ul>');
-        problems.forEach(function(p){
+        problems.forEach(function(p, index){
             var item = $('<li>');
             if (p.node !== null && p.node !== undefined) {
                 const id = p.node === 0 ? 0 : activityIds.get(p.node);
                 const card = id === 0 ? $('#step-start') : $('#work-steps [data-node="' + id + '"]');
-                const field = card.find(p.field ? '[data-link="' + p.field + '"]' : '.step-name');
-                field.attr('aria-invalid', 'true');
+                const advanced = p.field === 'condition_expr';
+                const field = advanced ? $('#condition_expr-' + id)
+                    : card.find(p.field && p.field !== 'title' ? '[data-link="' + p.field + '"]' : '.step-name');
+                if (!card.length || !field.length) {
+                    list.append(item.text(p.text));
+                    return;
+                }
+                const errorId = 'step-error-' + index;
+                const descriptions = [field.attr('aria-describedby'), errorId].filter(Boolean).join(' ');
+                field.attr({'aria-invalid': 'true', 'aria-describedby': descriptions});
+                const error = $('<p>', {id: errorId, class: 'step-error', text: p.text});
+                if (advanced) { card.append(error); } else { field.closest('label').after(error); }
                 item.append($('<button>', {type: 'button', text: p.text}).on('click', () => {
                     selectNode(id, 'diagram');
-                    if (p.field === 'condition_expr') {
-                        $('#advanced-editor').prop('open', true);
-                        $('#condition_expr-' + id).trigger('focus');
-                    } else { field.trigger('focus'); }
+                    if (advanced) { $('#advanced-editor').prop('open', true); }
+                    field.trigger('focus');
                 }));
             } else {
                 item.text(p.text);
@@ -1554,6 +1635,7 @@ $(document).ready(function(){
     // POST a JSON write to the API with the session's CSRF token. A 401 means the login session
     // expired: send the user to the login page and back to this process afterwards. Validation
     // errors (422 with an errors list) are shown in the banner as well.
+    let inspector;
     function apfaWrite(action, payload, failure_text) {
         var headers = {};
         if (CSRF_TOKEN !== null) { headers['X-CSRF-Token'] = CSRF_TOKEN; }
@@ -1576,10 +1658,67 @@ $(document).ready(function(){
             if (Array.isArray(body.errors) && body.errors.length) {
                 renderServerErrors(failure_text + ': ' + message, body.errors);
                 showBanner();
+                const hookErrors = body.errors.filter(error => error.code === 'invalid_hook' && error.field);
+                if (hookErrors.length && inspector) {
+                    const node = Number(hookErrors[0].node_key);
+                    inspector.showActionErrors(node, hookErrors.filter(error => Number(error.node_key) === node));
+                    return;
+                }
             }
             alert(failure_text + ": " + message);
         });
     }
+
+    async function startBrowserRun(button, context, errorTarget) {
+        button.disabled = true;
+        errorTarget.textContent = '';
+        try {
+            const response = await fetch(APFA_API_BASE_URL + '/Runtime/start', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json', 'X-CSRF-Token': CSRF_TOKEN},
+                body: JSON.stringify({tenant_id: TENANT_ID, process_id: PROCESS_ID, version: ACTIVE_VERSION,
+                    correlation_key: 'studio-' + crypto.randomUUID(), initial_context: context}),
+            });
+            const result = await response.json();
+            if (!response.ok) { throw new Error(result.message); }
+            location.assign(<?= js($runTracker) ?> + '&case=' + encodeURIComponent(result.data.execution_id));
+        } catch (error) {
+            errorTarget.textContent = error.message;
+            button.disabled = false;
+        }
+    }
+    $('#start-browser-run').on('click', function () {
+        if (RUN_INPUTS.length === 0) {
+            startBrowserRun(this, {}, document.getElementById('save-status'));
+            return;
+        }
+        studioVariables.formFields(document.getElementById('studio-runtime-fields'), RUN_INPUTS);
+        document.getElementById('studio-run-input-error').textContent = '';
+        document.getElementById('studio-run-inputs').showModal();
+    });
+    $('#studio-run-inputs-form').on('submit', function (event) {
+        event.preventDefault();
+        startBrowserRun(this.querySelector('button[type="submit"], button:not([type])'),
+            studioVariables.values(document.getElementById('studio-runtime-fields'), RUN_INPUTS),
+            document.getElementById('studio-run-input-error'));
+    });
+    $('#start-sample').on('click', async function () {
+        this.disabled = true;
+        $('#sample-error').prop('hidden', true);
+        try {
+            const response = await fetch(APFA_API_BASE_URL + '/Creator/startSample/' + encodeURIComponent(TENANT_ID), {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json', 'X-CSRF-Token': CSRF_TOKEN},
+                body: '{}',
+            });
+            const result = await response.json();
+            if (!response.ok) { throw new Error(result.message); }
+            location.assign(<?= js($runTracker) ?> + '&case=' + encodeURIComponent(result.data.execution_id));
+        } catch (error) {
+            $('#sample-error').text(error.message).prop('hidden', false);
+            this.disabled = false;
+        }
+    });
 
     // D1: save the current table as a draft. Every node is sent as modified, rows removed
     // with the delete button are sent as deleted_nodes, and the START row's next node as first_node.
@@ -1600,10 +1739,16 @@ $(document).ready(function(){
                 return !node_list.some(function(n){ return n.id == id; });
             })
         };
+        if (variablesChanged) {
+            const tasks = new Set(node_list.filter(node => Number(node.is_gateway) === 0).map(node => String(node.id)));
+            payload.variables = {inputs: VARIABLE_SETTINGS.inputs,
+                steps: Object.fromEntries(Object.entries(VARIABLE_SETTINGS.steps).filter(([id]) => tasks.has(id)))};
+        }
         return apfaWrite('saveProcessData', payload, "Save failed")
         .done(function(){
             deleted_node_ids = [];
-            nodeRows(context_tbody).removeAttr('data-role-changed');
+            variablesChanged = false;
+            nodeRows(context_tbody).removeAttr('data-role-changed data-hooks-changed');
             if (!HAS_DRAFT) { $('#process-state').text('Draft'); }
             HAS_DRAFT = true;
             setDirty(false);
@@ -1647,7 +1792,8 @@ $(document).ready(function(){
     };
 
     const cloneModal = document.querySelector('#clone-modal');
-    $('#clone-from-library, #copy-process').click(() => {
+    $('#clone-from-library, #copy-process').click(function () {
+        $('#clone-process-heading').text(this.id === 'copy-process' ? 'Make a copy' : 'Use this template');
         const names = new Set(WORKSPACE_NAMES.map(name => name.toLowerCase()));
         let name = SOURCE_NAME;
         if (SOURCE_TENANT === TENANT_ID || names.has(name.toLowerCase())) {
@@ -1699,15 +1845,37 @@ $(document).ready(function(){
 
     renderSteps();
     if (PROCESS_ID !== null) {
-        initNodeInspector({
+        inspector = initNodeInspector({
             chart: document.getElementById('content-flow-chart'),
             getRow: id => id === 0 || id === MAX_INT_ID ? null : rowForNode(id)[0],
             getTitle: row => rowField(row, 'title'),
             isGateway: row => rowField(row, 'is_gateway') === '1',
+            getKind: row => stepKind(row, rowField(row, 'is_gateway') === '1'),
             selectNode,
             tableChanged,
             canOpen: () => !writing,
             catalogUrl: APFA_API_BASE_URL + '/Process/getAvailableRoles/' + encodeURIComponent(TENANT_ID),
+            parcelUrl: <?= js(WebhookDestination::isParcel(WebhookDestination::PARCEL_URL) ? WebhookDestination::PARCEL_URL : '') ?>,
+        });
+        const linkedStep = new URLSearchParams(location.search).get('step');
+        if (<?= js($selectedVersion !== null) ?> && /^[1-9]\d{0,9}$/.test(linkedStep ?? '')) {
+            inspector.openAt(Number(linkedStep));
+        }
+        initStudioVariables({
+            rows: () => nodeRows(context_tbody).get().map(row => ({
+                id: stableNodeId(row),
+                title: rowField(row, 'title'),
+                hooks: JSON.parse(row.dataset.hooks || '[]'),
+                rule: row.querySelector('[name^="condition_expr-"]'),
+            })),
+            current: () => VARIABLE_SETTINGS,
+            readOnly: READ_ONLY,
+            inspect: id => inspector.openAt(id),
+            changed: values => {
+                VARIABLE_SETTINGS = values;
+                variablesChanged = true;
+                setDirty(true);
+            },
         });
     }
     if (!READ_ONLY) { renderValidation(validateTable()); }

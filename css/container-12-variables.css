@@ -1,0 +1,23 @@
+.studio-dialog {
+    width: min(36rem, calc(100vw - 3rem));
+    max-height: 85vh;
+    padding: 1rem;
+    border: 1px solid var(--apfa-border);
+    border-radius: var(--apfa-radius);
+    color: var(--apfa-text);
+    background: var(--apfa-bg);
+}
+.studio-dialog::backdrop { background: #20304642; }
+.studio-dialog label, .studio-fields label { display: grid; gap: .3rem; margin-block: .6rem; }
+.studio-dialog textarea, .studio-fields input, .studio-fields select, .studio-dialog input, .studio-dialog select {
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    padding: .45rem;
+    font: inherit;
+}
+.studio-dialog fieldset { min-width: 0; margin-block: .75rem; border: 1px solid var(--apfa-border); }
+.studio-dialog [role="alert"] { color: #a12b32; }
+[id^="tracker-var"] { overflow-wrap: anywhere; }
+.tracker-values { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: .35rem .75rem; }
+.tracker-values dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }

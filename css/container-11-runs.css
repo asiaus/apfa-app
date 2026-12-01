@@ -1,0 +1,53 @@
+.run-tracker {
+    margin: 0;
+    background: var(--apfa-bg);
+    color: var(--apfa-text);
+    font: 1rem system-ui, sans-serif;
+}
+.tracker-header {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1.5rem;
+    padding: 1rem max(1rem, calc((100vw - 70rem) / 2));
+    border-bottom: 1px solid var(--apfa-border);
+}
+.tracker-header a, .tracker-main a { color: var(--apfa-primary); }
+.tracker-main { max-width: 70rem; margin: auto; padding: 1rem; }
+.tracker-case-grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 1rem; }
+.tracker-card {
+    min-width: 0;
+    margin: 0 0 1rem;
+    padding: 1rem;
+    border: 1px solid var(--apfa-border);
+    border-radius: var(--apfa-radius);
+    background: white;
+}
+.tracker-card :is(h2, h3) { margin-top: 0; }
+#tracker-case-title { overflow-wrap: anywhere; }
+.tracker-failure { border-inline-start: .3rem solid #a12b32; }
+.tracker-failure p { overflow-wrap: anywhere; }
+#tracker-diagram { position: relative; max-width: 100%; height: 15rem; overflow: auto; }
+#tracker-diagram .tracker-active {
+    outline: 3px solid var(--apfa-primary);
+    outline-offset: 3px;
+    z-index: 1;
+}
+.tracker-completion { display: flex; gap: .5rem; margin-top: .75rem; }
+.tracker-completion button {
+    border: 0;
+    border-radius: var(--apfa-radius);
+    background: var(--apfa-primary);
+    color: white;
+    padding: .5rem 1rem;
+    font: inherit;
+    cursor: pointer;
+}
+.tracker-completion button:disabled { opacity: .6; }
+#tracker-notes { display: block; box-sizing: border-box; width: 100%; margin-top: .35rem; font: inherit; }
+#tracker-history li, #tracker-list li, #tracker-inbox li { margin-block: .5rem; overflow-wrap: anywhere; }
+#tracker-history time { margin-inline-start: .75rem; font-size: .875rem; }
+#tracker-history p { margin: .25rem 0; white-space: pre-wrap; }
+#tracker-status:empty, #tracker-diagram-error:empty { display: none; }
+@media (max-width: 44rem) {
+    .tracker-case-grid { grid-template-columns: minmax(0, 1fr); gap: 0; }
+}

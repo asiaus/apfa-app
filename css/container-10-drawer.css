@@ -39,7 +39,8 @@
 .inspector-details dt, #inspector-form label { font-weight: 650; }
 .inspector-details dd { margin: 0; overflow-wrap: anywhere; }
 
-#inspector-role {
+#inspector-role,
+#inspector-action :is(input, select, textarea) {
     box-sizing: border-box;
     width: 100%;
     margin-top: .5rem;
@@ -50,6 +51,31 @@
     color: inherit;
     background: white;
 }
+
+#inspector-action fieldset { border: 1px solid var(--apfa-border); margin: 1rem 0 0; min-width: 0; }
+#inspector-action legend, #inspector-action label { font-weight: 650; }
+#inspector-action label { display: block; margin-top: .5rem; }
+#inspector-action [aria-live]:empty, #parcel-weight-error:empty { display: none; }
+#inspector-action [aria-invalid], #parcel-weight[aria-invalid] { border-color: #a01e22; }
+#inspector-action [aria-live], #parcel-weight-error { color: #a01e22; }
+#inspector-action textarea { resize: vertical; }
+#inspector-action button { margin-top: .75rem; }
+
+#parcel-runs {
+    width: min(28rem, calc(100vw - 3rem));
+    padding: 1.25rem;
+    border: 1px solid var(--apfa-border);
+    border-radius: var(--apfa-radius);
+    background: var(--apfa-bg);
+    color: var(--apfa-text);
+}
+#parcel-runs::backdrop { background: #20304642; }
+#parcel-run-form { margin-top: 1rem; }
+.parcel-run-input { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .4rem; }
+#parcel-weight { width: 6rem; font: inherit; }
+#parcel-history { padding-inline-start: 1.5rem; }
+#parcel-history li { margin-block: .35rem; }
+#parcel-receipt-quote { font-size: 1.25rem; font-weight: 650; }
 
 #inspector-role:read-only { background: var(--apfa-bg); }
 .inspector-help { margin: .5rem 0; font-size: .875rem; overflow-wrap: anywhere; }
