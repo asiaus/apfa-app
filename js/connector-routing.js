@@ -185,7 +185,7 @@ const DiagramConnectors = (() => {
             const orderedCells = [...customCells].sort(([a], [b]) =>
                 Number(b === 0 || b === endId) - Number(a === 0 || a === endId));
             for (const [id, savedCell] of orderedCells) {
-                const cell = id === 0 || id === endId ? {column: savedCell.column, row: 0} : savedCell;
+                const cell = id === 0 ? {column: savedCell.column, row: 0} : savedCell;
                 const key = cell.column + ',' + cell.row;
                 if (!cells.has(id) || occupied.has(key)) { continue; }
                 placed.set(id, cell);

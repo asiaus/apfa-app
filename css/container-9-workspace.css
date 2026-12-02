@@ -69,6 +69,7 @@ button, .workspace-actions a {
 }
 button:not(:disabled), summary { cursor: pointer; }
 button.primary { background: var(--apfa-primary); color: white; border-color: var(--apfa-primary); font-weight: 600; }
+#save-standard-layout:disabled { opacity: .5; cursor: default; }
 .practice-run { max-width: 34rem; padding-block: .75rem; }
 .practice-run p { margin: .5rem 0 0; }
 .process-state { background: #e5edf9; border-radius: 1rem; padding: .3rem .65rem; font-size: .9rem; }

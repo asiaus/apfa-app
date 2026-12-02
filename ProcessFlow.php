@@ -81,7 +81,8 @@ if (count($segments) >= 2) {
 $tenant_id ??= to_tenant_id(apfa_env('APFA_DEFAULT_TENANT_ID'));
 $process_id = $process_id ?: null;
 $standardAdmin = isset($_GET['standard_admin']);
-$libraryPreview = $standardAdmin || isset($_GET['library']);
+$standardEdit = $standardAdmin && isset($_GET['edit']) && !isset($_GET['version']);
+$libraryPreview = ($standardAdmin && !$standardEdit) || isset($_GET['library']);
 $selectedVersion = isset($_GET['version']) ? to_id($_GET['version']) : null;
 if (isset($_GET['version']) && !$selectedVersion) {
     http_response_code(400);
@@ -110,13 +111,13 @@ if ($creator_login && $csrf_token === null && $principal === null
     exit;
 }
 $canAdministerStandard = WorkflowPolicy::canEditStandardLayout($principal);
-if ($standardAdmin && (!$canAdministerStandard || isset($_GET['source']))) {
+if ($standardAdmin && (!$canAdministerStandard || isset($_GET['source']) || $tenant_id !== ProcessRepository::LIBRARY_TENANT)) {
     http_response_code(403);
     exit('Standard layout administration access denied.');
 }
 $controller = new ProcessController(null, $principal);
-$canEditWorkspace = $tenant_id !== null && $tenant_id !== ProcessRepository::LIBRARY_TENANT
-    && $controller->canWriteTenant($tenant_id);
+$canEditWorkspace = $standardEdit || ($tenant_id !== null && $tenant_id !== ProcessRepository::LIBRARY_TENANT
+    && $controller->canWriteTenant($tenant_id));
 $sourceTenant = $libraryPreview ? ProcessRepository::LIBRARY_TENANT : $tenant_id;
 if (isset($_GET['source'])) {
     $sourceTenant = to_tenant_id($_GET['source']);
@@ -132,7 +133,7 @@ $readOnly = $libraryPreview || $orgPreview || $selectedVersion !== null
 $designer = (string) $_SERVER['SCRIPT_NAME'];
 $adminBase = $designer . '/' . ProcessRepository::LIBRARY_TENANT . '/';
 $tree = $standardAdmin ? (new ProcessRepository())->libraryTree() : $controller->libraryTree();
-$workspace = $tenant_id !== null && $controller->canReadTenant($tenant_id)
+$workspace = $tenant_id !== null && ($standardAdmin || $controller->canReadTenant($tenant_id))
     ? $controller->workspace($tenant_id, $process_id ?? 0) : null;
 $usableFolder = static fn (array $item): bool => !$item['is_executable']
     && ($item['is_public_pool'] || in_array($tenant_id, $item['folder_tenants'], true));
@@ -314,7 +315,7 @@ if (!$libraryPreview) {
         }
     }
 }
-$canClone = $canEditWorkspace && $entry !== null && ($libraryPreview ? $entry['can_clone'] : $hasSourceVersion);
+$canClone = !$standardAdmin && $canEditWorkspace && $entry !== null && ($libraryPreview ? $entry['can_clone'] : $hasSourceVersion);
 $workspaceUrl = $designer . '/' . rawurlencode((string) $tenant_id) . '/';
 $workspaceHome = $tenant_id === null ? $designer : $workspaceUrl . '0';
 $hasProcess = $process_id !== null;
@@ -379,7 +380,7 @@ if ($preview) {
 } elseif ($readOnly) {
     $processState .= ' · Read-only';
 }
-$publishedView = !$preview && ($definition->status ?? null) === 'published' && $activeVersion !== null
+$publishedView = !$standardAdmin && !$preview && ($definition->status ?? null) === 'published' && $activeVersion !== null
     && in_array($activeVersion, $workspace['versions'] ?? [], true);
 $showRunHistory = $publishedView && in_array('parcel_quote', array_column($activities_data, 'browser_run'), true);
 $canRun = $publishedView && $csrf_token !== null && $canEditWorkspace
@@ -388,7 +389,7 @@ $useVariableStart = $canRun && (!$showRunHistory || !empty($definition->variable
 $canRunParcel = $canRun && !$useVariableStart;
 $runTracker = dirname($designer) . '/run.php?tenant=' . rawurlencode((string) $tenant_id);
 $integrations = dirname($designer) . '/integrations.php?tenant=' . rawurlencode((string) $tenant_id);
-$emailSenders = $csrf_token !== null && $tenant_id !== null && $canEditWorkspace
+$emailSenders = !$standardAdmin && $csrf_token !== null && $tenant_id !== null && $canEditWorkspace
     ? (MailboxStore::configured()?->list((string) $tenant_id, $principal->id) ?? []) : [];
 
 ?>
@@ -418,7 +419,7 @@ echo str_replace('<', '', $graphics->publishCSS());
 </style>
 
 <script src="https://ajax.googleapis.com/ajax/libs/jquery/3.5.1/jquery.min.js"></script>
-<script src="<?= e(dirname($designer) . '/js/connector-routing.js?v=terminal-layout') ?>"></script>
+<script src="<?= e(dirname($designer) . '/js/connector-routing.js?v=end-grid-row') ?>"></script>
 <script src="<?= e(dirname($designer) . '/js/node-inspector.js?v=mailboxes1') ?>"></script>
 <script src="<?= e(dirname($designer) . '/js/variable-controls.js') ?>"></script>
 <script src="<?= e(dirname($designer) . '/js/variables.js') ?>"></script>
@@ -489,7 +490,7 @@ echo str_replace('<', '', $graphics->publishCSS());
     <?php if ($useVariableStart): ?>
         <button type="button" id="start-browser-run" class="primary">Run Process</button>
     <?php endif; ?>
-    <?php if ($hasProcess && !$preview): ?><details><summary>Versions</summary><div class="versions-menu"><label>Open version <select id="version-switch">
+    <?php if ($hasProcess && (!$preview || $standardAdmin)): ?><details><summary>Versions</summary><div class="versions-menu"><label>Open version <select id="version-switch">
         <option value=""><?= ($workspace['has_draft'] ?? false) ? 'Draft' : 'Current process' ?></option>
         <?php foreach ($workspace['versions'] ?? [] as $version): ?>
         <option value="<?= e($version) ?>" <?= (int)$version === $selectedVersion ? 'selected' : '' ?>>Published v<?= e($version) ?></option>
@@ -628,20 +629,26 @@ echo str_replace('<', '', $graphics->publishCSS());
     <?php if ($standardAdmin): ?>
     <section aria-labelledby="standard-admin-heading">
         <h1 id="standard-admin-heading">Super Process Admin</h1>
-        <p>Edit Classic placements on a published Standard template.</p>
+        <p>Create Standard processes, edit and publish versions, or correct a published Classic layout.</p>
         <label for="standard-process-search">Search Standard templates</label>
         <input id="standard-process-search" type="search" autocomplete="off">
         <details<?= $hasProcess ? '' : ' open' ?> id="standard-process-list">
             <summary>Standard templates</summary>
-            <?php foreach ($tree as $category): ?>
+            <?php foreach ($workspace['tree'] ?? [] as $category): ?>
+                <?php if ($category['is_executable']): ?>
+                    <div data-standard-template><a href="<?= e($adminBase . $category['id'] . '?standard_admin=1'
+                        . (array_filter($category['versions'], static fn (array $v): bool => $v['status'] === 'published') ? '' : '&edit=1')) ?>"><?= e($category['name']) ?></a></div>
+                    <?php continue; ?>
+                <?php endif; ?>
                 <section data-standard-folder>
                     <h2><?= e($category['name']) ?></h2>
                     <?php foreach ($category['children'] as $group): ?>
                         <section data-standard-folder>
                             <h3><?= e($group['name']) ?></h3>
                             <ul>
-                            <?php foreach ($group['children'] as $template): if (!$template['can_clone']) { continue; } ?>
-                                <li data-standard-template><a href="<?= e($adminBase . $template['id'] . '?standard_admin=1') ?>"
+                            <?php foreach ($group['children'] as $template): if (!$template['is_executable']) { continue; } ?>
+                                <li data-standard-template><a href="<?= e($adminBase . $template['id'] . '?standard_admin=1'
+                                    . (array_filter($template['versions'], static fn (array $v): bool => $v['status'] === 'published') ? '' : '&edit=1')) ?>"
                                     <?= $process_id === $template['id'] ? 'aria-current="page"' : '' ?>><?= e($template['name']) ?></a></li>
                             <?php endforeach; ?>
                             </ul>
@@ -652,9 +659,9 @@ echo str_replace('<', '', $graphics->publishCSS());
         </details>
     </section>
     <?php endif; ?>
-    <div class="workspace-actions"<?= $standardAdmin ? ' hidden' : '' ?>>
-        <button type="button" id="new-process" class="primary"<?= $canEditWorkspace ? '' : ' hidden' ?>>+ New Process</button>
-        <button type="button" id="browse-templates">Start from a template</button>
+    <div class="workspace-actions">
+        <button type="button" id="new-process" class="primary"<?= $canEditWorkspace || $standardAdmin ? '' : ' hidden' ?>>+ New Process</button>
+        <button type="button" id="browse-templates"<?= $standardAdmin ? ' hidden' : '' ?>>Start from a template</button>
     </div>
     <?php if (!$hasProcess && !$standardAdmin): ?>
     <section class="empty-workspace">
@@ -680,10 +687,21 @@ echo str_replace('<', '', $graphics->publishCSS());
                 . ($activeVersion === null ? '' : '&version=' . $activeVersion)) ?>">Edit Standard layout</a>
         <?php endif; ?>
         <?php if ($standardAdmin && $hasProcess): ?>
+            <?php if (!$standardEdit): ?>
+            <a class="primary" href="<?= e($adminBase . $process_id . '?standard_admin=1&edit=1') ?>"><?= ($workspace['has_draft'] ?? false) ? 'Open draft' : 'Edit next version' ?></a>
             <strong>Published Standard v<?= e($activeVersion) ?></strong>
-            <button type="button" id="save-standard-layout" class="primary">Save layout</button>
+            <button type="button" id="save-standard-layout" class="primary" disabled>Save layout</button>
             <button type="button" id="discard-standard-layout">Discard changes</button>
             <a href="<?= e($adminBase . $process_id . '?library=1') ?>">Open public preview</a>
+            <?php elseif (!empty($workspace['versions'])): ?>
+            <a href="<?= e($adminBase . $process_id . '?standard_admin=1') ?>">Open published layout</a>
+            <?php endif; ?>
+            <button type="button" class="rename-library-process" data-process-id="<?= e($process_id) ?>" data-process-name="<?= e($entry['name'] ?? '') ?>">Rename process</button>
+            <button type="button" class="delete-library-process" data-process-id="<?= e($process_id) ?>"
+                data-process-name="<?= e($entry['name'] ?? '') ?>" data-version="<?= e($activeVersion) ?>"
+                data-version-label="<?= ($definition->status ?? '') === 'draft' ? 'draft' : 'version ' . e($activeVersion) ?>">Delete version</button>
+            <button type="button" class="delete-library-process" data-process-id="<?= e($process_id) ?>"
+                data-process-name="<?= e($entry['name'] ?? '') ?>" data-version="">Delete process</button>
         <?php endif; ?>
         <?php if ($hasProcess): ?><button type="button" id="open-studio-variables">Variables</button><?php endif; ?>
         <?php if (!$preview && $selectedVersion !== null && $canEditWorkspace): ?>
@@ -718,7 +736,10 @@ echo str_replace('<', '', $graphics->publishCSS());
         <button type="button" id="undo-layout" disabled>Undo</button>
         <button type="button" id="extend-grid-above">Add row above</button>
         <button type="button" id="extend-grid-below">Add row below</button>
-        <button type="button" id="save-layout"><?= $standardAdmin ? 'Apply grid directions to Classic' : 'Save layout' ?></button>
+        <button type="button" id="save-layout"><?= $standardEdit ? 'Save grid layout' : ($standardAdmin ? 'Apply grid directions to Classic' : 'Save layout') ?></button>
+        <?php if ($standardEdit): ?>
+        <button type="button" id="apply-manual-grid">Apply grid directions to Classic</button>
+        <?php endif; ?>
         <button type="button" id="cancel-layout">Cancel</button>
         <span id="layout-status" role="status">Drag a step to an empty grid cell.</span>
     </div>
@@ -888,11 +909,13 @@ const SOURCE_NAME = <?= js($entry['name'] ?? '') ?>;
 const WORKSPACE_NAMES = <?= js(array_column($workspace['processes'] ?? [], 'name')) ?>;
 let HAS_DRAFT = <?= js($workspace['has_draft'] ?? false) ?>;
 const READ_ONLY = <?= js($readOnly) ?>;
-const STANDARD_ADMIN = <?= js($standardAdmin) ?>;
+const STANDARD_ADMIN = <?= js($standardAdmin && !$standardEdit) ?>;
+const STANDARD_WORKSPACE = <?= js($standardAdmin) ?>;
 const STANDARD_LAYOUT_REVISION = <?= js($standardAdmin ? ($definition->layoutRevision ?? null) : null) ?>;
 const SAVED_LAYOUT_CELLS = <?= js(array_column(array_filter($activities_data, static fn (object $node): bool =>
     isset($node->layout_cell)), 'layout_cell', 'id')) ?>;
 const SAVED_TERMINAL_COLUMNS = <?= js($definition->terminal_columns ?? []) ?>;
+const SAVED_END_ROW = <?= js($definition->end_row ?? 0) ?>;
 const FOLDERS = <?= js($categories) ?>;
 // Per-session CSRF token (null when a host application handles sign-in). Not a credential:
 // the API also needs the HttpOnly session cookie, which scripts cannot read.
@@ -1039,7 +1062,9 @@ $(document).ready(function(){
         library.querySelector('summary').focus();
     });
     $('#version-switch').on('change', function () {
-        location.assign(location.pathname + (this.value ? '?version=' + encodeURIComponent(this.value) : ''));
+        location.assign(location.pathname + (STANDARD_WORKSPACE
+            ? '?standard_admin=1' + (this.value ? '&version=' + encodeURIComponent(this.value) : '&edit=1')
+            : (this.value ? '?version=' + encodeURIComponent(this.value) : '')));
     });
     const categorySelect = $('#process-category');
     const groupSelect = $('#create-process [name="parent_id"]');
@@ -1095,7 +1120,8 @@ $(document).ready(function(){
         }
         const submit = $(this).find(':submit').prop('disabled', true);
         apfaWrite('createProcess', data, 'Create failed').done(result => {
-            location.assign(<?= js($designer) ?> + '/' + encodeURIComponent(data.tenant_id) + '/' + result.data.process_id);
+            location.assign(<?= js($designer) ?> + '/' + encodeURIComponent(data.tenant_id) + '/' + result.data.process_id
+                + (STANDARD_WORKSPACE ? '?standard_admin=1&edit=1' : ''));
         }).always(() => submit.prop('disabled', false));
     });
     $('#new-category').click(() => document.querySelector('#category-modal').showModal());
@@ -1171,8 +1197,11 @@ $(document).ready(function(){
         form.elements.process_id.value = this.dataset.processId;
         form.elements.version.value = this.dataset.version;
         const finalVersion = this.dataset.last === '1';
-        $('#delete-process-heading').text(finalVersion ? 'Delete final version and process?' : 'Delete version?');
-        $('#delete-process-warning').text('Permanently delete ' + this.dataset.versionLabel + ' of ' + this.dataset.processName
+        const entireProcess = this.dataset.version === '';
+        $(form).find(':submit').text(entireProcess ? 'Delete process' : 'Delete version');
+        $('#delete-process-heading').text(entireProcess ? 'Delete process and all versions?' : (finalVersion ? 'Delete final version and process?' : 'Delete version?'));
+        $('#delete-process-warning').text(entireProcess ? 'Permanently delete ' + this.dataset.processName + ' and all its Standard versions?'
+            : 'Permanently delete ' + this.dataset.versionLabel + ' of ' + this.dataset.processName
             + '? ' + (finalVersion ? 'Deleting the final version also removes the process. ' : '') + 'This action cannot be undone.');
         dialog.showModal();
     });
@@ -1181,7 +1210,15 @@ $(document).ready(function(){
         const process_id = Number(this.elements.process_id.value);
         const version = Number(this.elements.version.value);
         const submit = $(this).find(':submit').prop('disabled', true);
-        apfaWrite('deleteProcess', { tenant_id: TENANT_ID, process_id, version }, 'Delete failed').done(result => {
+        const target = version ? {version} : {all_versions: true};
+        apfaWrite('deleteProcess', {tenant_id: TENANT_ID, process_id, ...target}, 'Delete failed').done(result => {
+            if (STANDARD_WORKSPACE) {
+                setDirty(false);
+                const next = result.data.next_version;
+                location.assign(<?= js($adminBase) ?> + (next === null ? '0' : process_id) + '?standard_admin=1'
+                    + (next === 'draft' ? '&edit=1' : ''));
+                return;
+            }
             if (process_id !== PROCESS_ID || <?= js($preview) ?> || (!result.data.deleted_process && version !== ACTIVE_VERSION)) {
                 location.reload();
                 return;
@@ -1209,13 +1246,14 @@ $(document).ready(function(){
     let savedCells = new Map(Object.entries(SAVED_LAYOUT_CELLS).map(([id, cell]) => [Number(id), cell]));
     for (const [type, id] of [['start', 0], ['end', MAX_INT_ID]]) {
         if (Number.isInteger(SAVED_TERMINAL_COLUMNS[type])) {
-            savedCells.set(id, {column: SAVED_TERMINAL_COLUMNS[type], row: 0});
+            savedCells.set(id, {column: SAVED_TERMINAL_COLUMNS[type], row: id === 0 ? 0 : SAVED_END_ROW});
         }
     }
     let arranging = false;
     let layoutCells;
     let previewGrid;
     let layoutUndo = [];
+    let refreshStandardLayoutSave = () => {};
     let firstGridRow = -2;
     let lastGridRow = 2;
     let drag;
@@ -1793,26 +1831,38 @@ $(document).ready(function(){
         }
     }
 
-    function copyGridDirections() {
-        if (writing || !previewGrid?.columnWidth) { return false; }
+    function gridDirections() {
+        if (!previewGrid?.columnWidth) { return null; }
         const placements = gridPlacements(previewGrid);
         if (placements.some(({id, target, currentTarget}) => id !== 0 && target !== currentTarget)) {
-            $('#preview-status').text('Wait for the preview to reflect your latest connections before copying directions.');
-            return false;
+            return null;
         }
         const angles = [
             [{horizontal: -225, vertical: 135}, {horizontal: 90, vertical: 90}, {horizontal: 45, vertical: -315}],
             [{horizontal: 180, vertical: 180}, null, {horizontal: 0, vertical: 0}],
             [{horizontal: 225, vertical: -135}, {horizontal: 270, vertical: 270}, {horizontal: -45, vertical: 315}]
         ];
-        let changed = false;
+        const directions = new Map();
         for (const {control, id, target, dx, dy} of placements) {
             if (id === 0 || dx === null || (dx === 0 && dy === 0)) { continue; }
             const points = previewChart.querySelector('#linkarr_' + id + '_' + target + '_1 polyline')?.points;
             const verticalFirst = points?.numberOfItems > 1 && points.getItem(0).x === points.getItem(1).x;
-            const angle = angles[dy + 1][dx + 1][verticalFirst ? 'vertical' : 'horizontal'];
-            if (control.value !== String(angle)) {
-                control.value = String(angle);
+            directions.set(control, String(angles[dy + 1][dx + 1][verticalFirst ? 'vertical' : 'horizontal']));
+        }
+        return directions;
+    }
+
+    function copyGridDirections() {
+        if (writing) { return false; }
+        const directions = gridDirections();
+        if (!directions) {
+            $('#preview-status').text('Wait for the preview to reflect your latest connections before copying directions.');
+            return false;
+        }
+        let changed = false;
+        for (const [control, angle] of directions) {
+            if (control.value !== angle) {
+                control.value = angle;
                 changed = true;
             }
         }
@@ -1851,7 +1901,7 @@ $(document).ready(function(){
             for (const id of previewGrid.cells.keys()) {
                 const box = previewChart.querySelector('#node' + id);
                 box.tabIndex = 0;
-                if (id === 0 || id === MAX_INT_ID) { box.title = 'Move left or right along row 0'; }
+                if (id === 0) { box.title = 'Move left or right along row 0'; }
             }
             const grid = previewChart.querySelector('.preview-connectors');
             const cells = [...previewGrid.cells.values()];
@@ -1893,6 +1943,7 @@ $(document).ready(function(){
         $('.steps-panel, #advanced-editor .advanced-table, #auto-arrange-preview, #classic-layout, #show-full-workflow').prop('inert', value);
         setWriting(false);
         renderPreview();
+        refreshStandardLayoutSave();
     }
 
     $('#arrange-layout').on('click', function () {
@@ -1934,7 +1985,7 @@ $(document).ready(function(){
         return {
             column: Math.max(0, Math.min(500, Math.floor((event.clientX - rect.left - previewChart.clientLeft
                 + previewChart.scrollLeft) / previewGrid.columnWidth))),
-            row: id === 0 || id === MAX_INT_ID ? 0 : Math.max(-500, Math.min(500, previewGrid.topRow + Math.floor((event.clientY - rect.top - previewChart.clientTop
+            row: id === 0 ? 0 : Math.max(-500, Math.min(500, previewGrid.topRow + Math.floor((event.clientY - rect.top - previewChart.clientTop
                 + previewChart.scrollTop) / previewGrid.rowHeight)))
         };
     }
@@ -1957,7 +2008,11 @@ $(document).ready(function(){
             return;
         }
         $('#undo-layout').prop('disabled', false);
-        $('#layout-status').text('Step moved. Save layout to keep the change.');
+        if (STANDARD_ADMIN) {
+            refreshStandardLayoutSave();
+        } else {
+            $('#layout-status').text('Step moved. Save layout to keep the change.');
+        }
         previewChart.querySelector('#node' + id)?.focus({preventScroll: true});
     }
 
@@ -2002,8 +2057,8 @@ $(document).ready(function(){
         const cell = arranging && !writing && layoutCells.get(id);
         if (!offset || !cell) { return; }
         event.preventDefault();
-        if ((id === 0 || id === MAX_INT_ID) && offset[1]) {
-            $('#layout-status').text('Start and End stay on row 0. Move left or right.');
+        if (id === 0 && offset[1]) {
+            $('#layout-status').text('Start stays on row 0. Move left or right.');
             return;
         }
         const column = cell.column + offset[0];
@@ -2017,17 +2072,24 @@ $(document).ready(function(){
         this.disabled = layoutUndo.length === 0;
         $('#layout-status').text('Last move undone.');
         renderPreview();
+        refreshStandardLayoutSave();
     });
     $('#cancel-layout').on('click', () => { setArranging(false); $('#arrange-layout').trigger('focus'); });
+    function applyManualGridToClassic() {
+        if (!copyGridDirections()) { return; }
+        const message = $('#save-status').text();
+        $('#auto-arrange-preview').prop('checked', false);
+        $('#classic-layout').prop('checked', true);
+        setArranging(false);
+        clearTimeout(previewTimer);
+        func_refresh_chart();
+        $('#save-status').text(message);
+        $('#arrange-layout').trigger('focus');
+    }
+    $('#apply-manual-grid').on('click', applyManualGridToClassic);
     $('#save-layout').on('click', function () {
         if (STANDARD_ADMIN) {
-            if (!copyGridDirections()) { return; }
-            $('#auto-arrange-preview').prop('checked', false);
-            $('#classic-layout').prop('checked', true);
-            setArranging(false);
-            clearTimeout(previewTimer);
-            func_refresh_chart();
-            $('#arrange-layout').trigger('focus');
+            applyManualGridToClassic();
             return;
         }
         if (writing) { return; }
@@ -2179,6 +2241,7 @@ $(document).ready(function(){
             for (const [type, id] of [['start', 0], ['end', MAX_INT_ID]]) {
                 if (cells.has(id)) { payload.terminal_columns[type] = cells.get(id).column; }
             }
+            if (cells.has(MAX_INT_ID)) { payload.end_row = cells.get(MAX_INT_ID).row; }
         }
         if (variablesChanged) {
             const tasks = new Set(node_list.filter(node => Number(node.is_gateway) === 0).map(node => String(node.id)));
@@ -2226,7 +2289,8 @@ $(document).ready(function(){
             apfaWrite('publishProcess', {tenant_id: TENANT_ID, process_id: PROCESS_ID}, "Publish failed")
             .done(function(result){
                 renderValidation([], "Published" + (result.data && result.data.version ? " as version " + result.data.version : "") + ".");
-                location.assign(location.pathname + '?version=' + encodeURIComponent(result.data.version));
+                location.assign(location.pathname + (STANDARD_WORKSPACE ? '?standard_admin=1&version=' : '?version=')
+                    + encodeURIComponent(result.data.version));
             }).always(() => setWriting(false));
         };
         if (dirty) { saveDraft().done(publish).fail(() => setWriting(false)); } else { publish(); }
@@ -2323,7 +2387,7 @@ $(document).ready(function(){
     if (!READ_ONLY) { renderValidation(validateTable()); }
     setDirty(false);
 
-    if (STANDARD_ADMIN) {
+    if (STANDARD_WORKSPACE) {
         const catalog = document.getElementById('standard-process-list');
         $('#standard-process-search').on('input', function () {
             const term = this.value.trim().toLocaleLowerCase();
@@ -2334,12 +2398,36 @@ $(document).ready(function(){
                 folder.hidden = !folder.querySelector('[data-standard-template]:not([hidden])');
             }
         });
-        if (PROCESS_ID !== null) {
+        if (STANDARD_ADMIN && PROCESS_ID !== null) {
             const controls = placementControls().get().filter(control => stableNodeId(control.closest('tr')) !== 0);
             const original = new Map(controls.map(control => [control, control.value]));
             const button = $('#save-standard-layout');
             const receiptKey = 'apfa:standard-layout:' + PROCESS_ID + ':' + ACTIVE_VERSION;
             const changed = () => controls.filter(control => control.value !== original.get(control));
+            function gridHasMoves() {
+                const startingCells = new Map();
+                for (const {id, previous} of layoutUndo) {
+                    if (!startingCells.has(id)) { startingCells.set(id, previous); }
+                }
+                return [...startingCells].some(([id, previous]) => {
+                    const cell = layoutCells.get(id);
+                    return previous.column !== cell.column || previous.row !== cell.row;
+                });
+            }
+            function updateLayoutSave() {
+                const hasChanges = changed().length > 0;
+                const moved = arranging && gridHasMoves();
+                const directions = moved ? gridDirections() : null;
+                const canSave = moved ? Boolean(directions && controls.some(control =>
+                    (directions.get(control) ?? control.value) !== original.get(control))) : hasChanges;
+                setDirty(hasChanges);
+                button.prop('disabled', writing || !canSave);
+                if (moved) {
+                    $('#layout-status').text(canSave ? 'Step moved. Save layout to keep the new Classic directions.'
+                        : 'The grid moved, but the Classic directions are unchanged.');
+                }
+            }
+            refreshStandardLayoutSave = updateLayoutSave;
             function clearPlacementErrors() {
                 $('.standard-placement-error').remove();
                 for (const control of controls) {
@@ -2355,11 +2443,11 @@ $(document).ready(function(){
             $('#tbody-activities').on('change', 'select[name^="flow_direction"]', function () {
                 clearPlacementErrors();
                 $(this).closest('tr').find('.field-error').remove();
-                setDirty(changed().length > 0);
+                updateLayoutSave();
             });
             $('#apply-grid-placement, #save-layout').on('click', function () {
                 clearPlacementErrors();
-                setDirty(changed().length > 0);
+                updateLayoutSave();
             });
             if (sessionStorage.getItem(receiptKey)) {
                 sessionStorage.removeItem(receiptKey);
@@ -2373,8 +2461,11 @@ $(document).ready(function(){
                 if (writing) { return; }
                 const wasArranging = arranging;
                 if (wasArranging) {
-                    // Apply the grid through the same path as its toolbar action.
-                    $('#save-layout').trigger('click');
+                    if (gridHasMoves()) {
+                        $('#save-layout').trigger('click');
+                    } else {
+                        setArranging(false);
+                    }
                     if (arranging) {
                         $('#save-status').text('The grid is not ready. Check the preview before saving.');
                         return;
@@ -2424,7 +2515,7 @@ $(document).ready(function(){
                     $('#save-status').text('Could not confirm the save. Reload the Standard definition before retrying.');
                 } finally {
                     setWriting(false);
-                    button.prop('disabled', false);
+                    updateLayoutSave();
                     $('#discard-standard-layout').prop('disabled', false);
                 }
             });
