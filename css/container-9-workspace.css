@@ -96,7 +96,43 @@ button.primary { background: var(--apfa-primary); color: white; border-color: va
 }
 .preview-panel h2 { margin: 0 0 .35rem; }
 .preview-toggle { display: flex; align-items: center; gap: .35rem; font-size: .875rem; min-height: 1.75rem; }
+.grid-placement { display: inline-block; padding: .3rem; white-space: nowrap; }
+.layout-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem .5rem; margin: .35rem 0; }
+#layout-status { font-size: .85rem; }
+.arranging-layout .preview-connectors {
+    background-image: linear-gradient(to right, #d6e0ec 1px, transparent 1px),
+        linear-gradient(to bottom, #d6e0ec 1px, transparent 1px);
+    background-size: var(--grid-column) var(--grid-row);
+}
+.arranging-layout .process-box[tabindex] { cursor: grab; touch-action: none; }
+.arranging-layout .layout-dragging { cursor: grabbing; opacity: .6; }
+div.flow-container-outer.arranging-layout { height: min(54vh, 700px); }
+.layout-row-labels { position: absolute; top: 0; left: 4px; pointer-events: none; }
+.layout-row-labels span {
+    display: block;
+    height: var(--grid-row);
+    padding-top: .25rem;
+    box-sizing: border-box;
+    font-size: .75rem;
+    color: #526076;
+}
+.layout-drop-visible::after {
+    content: '';
+    position: absolute;
+    left: calc(var(--drop-column) * var(--grid-column));
+    top: calc(var(--drop-row) * var(--grid-row));
+    width: var(--grid-column);
+    height: var(--grid-row);
+    box-sizing: border-box;
+    border: 2px dashed #2563eb;
+    pointer-events: none;
+    z-index: 2;
+}
 #content-flow-chart .preview-dimmed { opacity: .22; }
+.preview-connectors { position: absolute; top: 0; left: 0; pointer-events: none; color: #526076; }
+.preview-connectors polyline { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
+.preview-connectors polygon, .preview-connectors text { fill: currentColor; }
+.preview-connectors text { font: 600 11px system-ui, sans-serif; paint-order: stroke; stroke: white; stroke-width: 3px; }
 .section-heading { display: flex; justify-content: space-between; gap: .75rem; align-items: baseline; flex-wrap: wrap; }
 #add-step button { display: block; margin-top: .4rem; }
 #work-steps { padding-left: 1.4rem; margin-bottom: 0; }

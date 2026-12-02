@@ -32,3 +32,8 @@ table input[type=text], table input[type=number], table select {
 
 table input[type=number] { text-align: center; width: 82px; }
 table select { width: 60px; } 
+.standard-placement-error {
+    display: block;
+    margin-top: 0.25rem;
+    font-weight: 600;
+}

@@ -11,6 +11,7 @@ require_once dirname(__DIR__) . '/bootstrap.php';
 
 use APFA\Api\Auth\CreatorSession;
 use APFA\Api\Auth\StudioSession;
+use APFA\Api\Auth\WorkflowPolicy;
 use APFA\Api\Controllers\ProcessController;
 use APFA\Api\ServiceRegistry;
 use APFA\Engine\Auth\AuthenticationException;
@@ -79,7 +80,8 @@ if (count($segments) >= 2) {
 
 $tenant_id ??= to_tenant_id(apfa_env('APFA_DEFAULT_TENANT_ID'));
 $process_id = $process_id ?: null;
-$libraryPreview = isset($_GET['library']);
+$standardAdmin = isset($_GET['standard_admin']);
+$libraryPreview = $standardAdmin || isset($_GET['library']);
 $selectedVersion = isset($_GET['version']) ? to_id($_GET['version']) : null;
 if (isset($_GET['version']) && !$selectedVersion) {
     http_response_code(400);
@@ -99,13 +101,18 @@ try {
 }
 $csrf_token = StudioSession::csrfToken($principal);
 if ($creator_login && $csrf_token === null && $principal === null
-    && !$libraryPreview && $tenant_id !== ProcessRepository::LIBRARY_TENANT) {
+    && ($standardAdmin || (!$libraryPreview && $tenant_id !== ProcessRepository::LIBRARY_TENANT))) {
     $script = (string) ($_SERVER['SCRIPT_NAME'] ?? '/apfa-app/ProcessFlow.php');
     $login_url = rtrim(str_replace('\\', '/', dirname($script)), '/') . '/login.php';
     $return_to = $script . (string) ($_SERVER['PATH_INFO'] ?? '');
     $query = (string) ($_SERVER['QUERY_STRING'] ?? '');
     header('Location: ' . $login_url . '?next=' . rawurlencode($return_to . ($query === '' ? '' : '?' . $query)), true, 303);
     exit;
+}
+$canAdministerStandard = WorkflowPolicy::canEditStandardLayout($principal);
+if ($standardAdmin && (!$canAdministerStandard || isset($_GET['source']))) {
+    http_response_code(403);
+    exit('Standard layout administration access denied.');
 }
 $controller = new ProcessController(null, $principal);
 $canEditWorkspace = $tenant_id !== null && $tenant_id !== ProcessRepository::LIBRARY_TENANT
@@ -123,7 +130,8 @@ $orgPreview = isset($_GET['source']);
 $readOnly = $libraryPreview || $orgPreview || $selectedVersion !== null
     || !$canEditWorkspace;
 $designer = (string) $_SERVER['SCRIPT_NAME'];
-$tree = $controller->libraryTree();
+$adminBase = $designer . '/' . ProcessRepository::LIBRARY_TENANT . '/';
+$tree = $standardAdmin ? (new ProcessRepository())->libraryTree() : $controller->libraryTree();
 $workspace = $tenant_id !== null && $controller->canReadTenant($tenant_id)
     ? $controller->workspace($tenant_id, $process_id ?? 0) : null;
 $usableFolder = static fn (array $item): bool => !$item['is_executable']
@@ -137,14 +145,14 @@ foreach ($tree as $item) {
     }
 }
 function renderLibrary(array $items, string $base, bool $workspace, array $activePath, ?string $source,
-                       ?int $activeVersion, array $organizations): void
+                       ?int $activeVersion, array $organizations, string $section = 'reference'): void
 {
     foreach ($items as $item) {
         $url = $base . $item['id'];
         $open = in_array($item['id'], $activePath, true);
         $selected = $open && $item['is_executable'];
         $manage = $workspace && $item['can_delete'];
-        $key = ($workspace ? 'workspace:' : 'reference:') . $item['id'];
+        $key = ($workspace ? 'workspace' : $section) . ':' . $item['id'];
         echo '<details data-library-key="' . e($key) . '"' . ($open ? ' open' : '') . '><summary'
             . ($selected ? ' class="library-selected-process"' : '') . '><span>' . e($item['name']) . '</span>';
         if ($manage) {
@@ -153,14 +161,17 @@ function renderLibrary(array $items, string $base, bool $workspace, array $activ
                 . '" title="Rename process">&#x270E;</button>';
         }
         if (!$workspace && !$item['is_executable']) {
-            echo $item['is_public_pool'] ? ' <small>Standard</small>' : ' <small>Org</small>';
+            if ($section === 'reference') {
+                echo $item['is_public_pool'] ? ' <small>Standard</small>' : ' <small>Org</small>';
+            }
         }
         echo '</summary>';
         if ($item['is_executable']) {
             if (!$workspace && $item['is_public_pool']) {
                 if ($item['can_clone']) {
                     echo '<a href="' . e($url . '?library=1') . '"' . ($selected && $source === ProcessRepository::LIBRARY_TENANT
-                        ? ' aria-current="page"' : '') . '>Preview <small>Standard</small></a>';
+                        ? ' aria-current="page"' : '') . '>Preview'
+                        . ($section === 'reference' ? ' <small>Standard</small>' : '') . '</a>';
                 } else {
                     echo '<small>Standard</small>';
                 }
@@ -190,7 +201,7 @@ function renderLibrary(array $items, string $base, bool $workspace, array $activ
                 echo '</div>';
             }
         }
-        renderLibrary($item['children'], $base, $workspace, $activePath, $source, $activeVersion, $organizations);
+        renderLibrary($item['children'], $base, $workspace, $activePath, $source, $activeVersion, $organizations, $section);
         echo '</details>';
     }
 }
@@ -221,6 +232,40 @@ function standardTemplates(array $items): array
     return $templates;
 }
 
+function sidebarLibrary(array $items, string $section, ?string $tenant, bool $testFolder = false): array
+{
+    $examples = ['parcel-quote-demo', 'quote-review-demo', 'quote-email-approval-demo', 'connector-routing-demo',
+        'cpanel-email-approval', 'cpanel-email-approval-policy'];
+    $visible = [];
+    foreach ($items as $item) {
+        if (!$item['is_executable']) {
+            $insideTests = $testFolder || ($item['process_level'] === 1 && !$item['is_public_pool']
+                && $item['name'] === 'Test workflows');
+            $item['children'] = sidebarLibrary($item['children'], $section, $tenant, $insideTests);
+            if ($item['children'] !== []) {
+                $visible[] = $item;
+            }
+            continue;
+        }
+        $isExample = in_array($item['code'], $examples, true);
+        $item['versions'] = match ($section) {
+            'tests' => $testFolder ? $item['versions'] : [],
+            'organizations' => $testFolder ? [] : array_values(array_filter($item['versions'],
+                static fn (array $version): bool => $version['tenant_id'] !== $tenant)),
+            default => [],
+        };
+        $item['is_public_pool'] = $item['can_clone'] && match ($section) {
+            'tests' => $isExample,
+            'organizations' => false,
+            default => !$isExample,
+        };
+        if ($item['is_public_pool'] || $item['versions'] !== []) {
+            $visible[] = $item;
+        }
+    }
+    return $visible;
+}
+
 $editableOrganizations = $controller->organizationIds();
 $unrestrictedOrganizations = $principal !== null && $principal->tenantIds === null;
 $organizationLabels = json_decode((string) apfa_env('APFA_TENANT_LABELS', ''), true);
@@ -247,6 +292,9 @@ $entryPath = libraryPath($preview ? $tree : ($workspace['tree'] ?? []), $process
 $referencePath = $entryPath === [] ? libraryPath($tree, $process_id) : $entryPath;
 $entry = $referencePath === [] ? null : $referencePath[count($referencePath) - 1];
 $activePath = array_column($entryPath, 'id');
+$standardSidebar = sidebarLibrary($tree, 'reference', $tenant_id);
+$testSidebar = sidebarLibrary($tree, 'tests', $tenant_id);
+$organizationSidebar = sidebarLibrary($tree, 'organizations', $tenant_id);
 $sourceVersion = $selectedVersion;
 $hasSourceVersion = false;
 if (!$libraryPreview) {
@@ -348,7 +396,7 @@ $emailSenders = $csrf_token !== null && $tenant_id !== null && $canEditWorkspace
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<title>Personal workspace · APFA</title>
+<title><?= $standardAdmin ? 'Super Process Admin' : 'Personal workspace' ?> · APFA</title>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="data:,">
@@ -370,6 +418,7 @@ echo str_replace('<', '', $graphics->publishCSS());
 </style>
 
 <script src="https://ajax.googleapis.com/ajax/libs/jquery/3.5.1/jquery.min.js"></script>
+<script src="<?= e(dirname($designer) . '/js/connector-routing.js?v=terminal-layout') ?>"></script>
 <script src="<?= e(dirname($designer) . '/js/node-inspector.js?v=mailboxes1') ?>"></script>
 <script src="<?= e(dirname($designer) . '/js/variable-controls.js') ?>"></script>
 <script src="<?= e(dirname($designer) . '/js/variables.js') ?>"></script>
@@ -430,6 +479,9 @@ echo str_replace('<', '', $graphics->publishCSS());
 <div class="top-bar">
     <button type="button" id="toggle-navigation" aria-controls="workspace-navigation" aria-expanded="true">Hide navigation</button>
     <a class="workspace-brand" href="<?= e($workspaceHome) ?>"><strong>APFA</strong> Personal workspace</a>
+    <?php if ($canAdministerStandard): ?>
+        <a href="<?= e($adminBase . '0?standard_admin=1') ?>">Super Process Admin</a>
+    <?php endif; ?>
     <?php if ($csrf_token !== null && $tenant_id !== null && $controller->canReadTenant($tenant_id)): ?>
         <a href="<?= e($runTracker) ?>">Runs / My Tasks</a>
         <?php if ($canEditWorkspace): ?><a href="<?= e($integrations) ?>">My Integrations</a><?php endif; ?>
@@ -480,17 +532,36 @@ echo str_replace('<', '', $graphics->publishCSS());
     <button type="button" id="new-category"<?= $canEditWorkspace ? '' : ' hidden' ?>>Add folder</button>
     <?php renderLibrary($workspace['tree'] ?? [], $workspaceUrl, true, $preview ? [] : $activePath, $sourceTenant, $activeVersion, $organizations); ?>
     </details>
-    <details class="secondary-panel" id="template-library"<?= $preview ? ' open' : '' ?>>
+    <details class="secondary-panel" id="template-library"<?= $libraryPreview && libraryPath($standardSidebar, $process_id) ? ' open' : '' ?>>
     <summary>Template library</summary>
-    <?php $templates = standardTemplates($tree); ?>
+    <?php $templates = standardTemplates($standardSidebar); ?>
     <?php foreach ($templates as $template): ?>
         <a class="standard-template" href="<?= e($workspaceUrl . $template['id'] . '?library=1') ?>"<?= $libraryPreview && $process_id === $template['id'] ? ' aria-current="page"' : '' ?>><?= e($template['name']) ?></a>
     <?php endforeach; ?>
     <?php if (!$templates): ?><p>No standard templates available.</p><?php endif; ?>
     <details><summary>Browse by folder</summary>
-    <?php renderLibrary($tree, $workspaceUrl, false, $preview ? $activePath : [], $sourceTenant, $activeVersion, $organizations); ?>
+    <?php renderLibrary($standardSidebar, $workspaceUrl, false, $libraryPreview ? $activePath : [], $sourceTenant, $activeVersion, $organizations); ?>
     </details>
     </details>
+    <?php if ($testSidebar): ?>
+    <details class="secondary-panel" id="test-workflows-library"<?= $preview && libraryPath($testSidebar, $process_id) ? ' open' : '' ?>>
+        <summary>Test workflows</summary>
+        <?php foreach (standardTemplates($testSidebar) as $template): ?>
+            <a class="standard-template" href="<?= e($workspaceUrl . $template['id'] . '?library=1') ?>"
+                <?= $libraryPreview && $process_id === $template['id'] ? 'aria-current="page"' : '' ?>><?= e($template['name']) ?></a>
+        <?php endforeach; ?>
+        <details<?= $orgPreview && libraryPath($testSidebar, $process_id) ? ' open' : '' ?>>
+        <summary>Browse by folder</summary>
+        <?php renderLibrary($testSidebar, $workspaceUrl, false, $preview ? $activePath : [], $sourceTenant, $activeVersion, $organizations, 'tests'); ?>
+        </details>
+    </details>
+    <?php endif; ?>
+    <?php if ($organizationSidebar): ?>
+    <details class="secondary-panel" id="organization-workflows-library"<?= $orgPreview && libraryPath($organizationSidebar, $process_id) ? ' open' : '' ?>>
+        <summary>Other organizations</summary>
+        <?php renderLibrary($organizationSidebar, $workspaceUrl, false, $orgPreview ? $activePath : [], $sourceTenant, $activeVersion, $organizations, 'organizations'); ?>
+    </details>
+    <?php endif; ?>
 </div>
 <dialog id="process-modal" aria-labelledby="create-process-heading">
     <form id="create-process">
@@ -554,11 +625,38 @@ echo str_replace('<', '', $graphics->publishCSS());
 </dialog>
 
 <main id="content-area-0" class="content-area <?= $readOnly ? 'read-only' : '' ?>">
-    <div class="workspace-actions">
+    <?php if ($standardAdmin): ?>
+    <section aria-labelledby="standard-admin-heading">
+        <h1 id="standard-admin-heading">Super Process Admin</h1>
+        <p>Edit Classic placements on a published Standard template.</p>
+        <label for="standard-process-search">Search Standard templates</label>
+        <input id="standard-process-search" type="search" autocomplete="off">
+        <details<?= $hasProcess ? '' : ' open' ?> id="standard-process-list">
+            <summary>Standard templates</summary>
+            <?php foreach ($tree as $category): ?>
+                <section data-standard-folder>
+                    <h2><?= e($category['name']) ?></h2>
+                    <?php foreach ($category['children'] as $group): ?>
+                        <section data-standard-folder>
+                            <h3><?= e($group['name']) ?></h3>
+                            <ul>
+                            <?php foreach ($group['children'] as $template): if (!$template['can_clone']) { continue; } ?>
+                                <li data-standard-template><a href="<?= e($adminBase . $template['id'] . '?standard_admin=1') ?>"
+                                    <?= $process_id === $template['id'] ? 'aria-current="page"' : '' ?>><?= e($template['name']) ?></a></li>
+                            <?php endforeach; ?>
+                            </ul>
+                        </section>
+                    <?php endforeach; ?>
+                </section>
+            <?php endforeach; ?>
+        </details>
+    </section>
+    <?php endif; ?>
+    <div class="workspace-actions"<?= $standardAdmin ? ' hidden' : '' ?>>
         <button type="button" id="new-process" class="primary"<?= $canEditWorkspace ? '' : ' hidden' ?>>+ New Process</button>
         <button type="button" id="browse-templates">Start from a template</button>
     </div>
-    <?php if (!$hasProcess): ?>
+    <?php if (!$hasProcess && !$standardAdmin): ?>
     <section class="empty-workspace">
         <h1><?= empty($workspace['processes']) ? 'No processes yet' : 'Personal workspace' ?></h1>
         <?php if ($csrf_token !== null && $tenant_id !== null && $tenant_id !== ProcessRepository::LIBRARY_TENANT
@@ -573,9 +671,20 @@ echo str_replace('<', '', $graphics->publishCSS());
     </section>
     <?php endif; ?>
     <section<?= $hasProcess ? '' : ' hidden' ?>>
-    <h1><?= e($entry['name'] ?? 'Process') ?></h1>
+    <?php if ($standardAdmin): ?><h2><?= e($entry['name'] ?? 'Process') ?></h2>
+    <?php else: ?><h1><?= e($entry['name'] ?? 'Process') ?></h1><?php endif; ?>
     <div class="workspace-actions">
         <span class="process-state" id="process-state"><?= e($processState) ?></span>
+        <?php if ($canAdministerStandard && $libraryPreview && !$standardAdmin && $hasProcess): ?>
+            <a class="primary" href="<?= e($adminBase . $process_id . '?standard_admin=1'
+                . ($activeVersion === null ? '' : '&version=' . $activeVersion)) ?>">Edit Standard layout</a>
+        <?php endif; ?>
+        <?php if ($standardAdmin && $hasProcess): ?>
+            <strong>Published Standard v<?= e($activeVersion) ?></strong>
+            <button type="button" id="save-standard-layout" class="primary">Save layout</button>
+            <button type="button" id="discard-standard-layout">Discard changes</button>
+            <a href="<?= e($adminBase . $process_id . '?library=1') ?>">Open public preview</a>
+        <?php endif; ?>
         <?php if ($hasProcess): ?><button type="button" id="open-studio-variables">Variables</button><?php endif; ?>
         <?php if (!$preview && $selectedVersion !== null && $canEditWorkspace): ?>
         <a href="<?= e($workspaceUrl . $process_id) ?>"><?= ($workspace['has_draft'] ?? false) ? 'Open draft' : 'Edit process' ?></a>
@@ -595,7 +704,23 @@ echo str_replace('<', '', $graphics->publishCSS());
     <section class="preview-panel" aria-labelledby="preview-heading">
     <div class="section-heading">
         <h2 id="preview-heading">Process preview</h2>
+        <label class="preview-toggle"><input type="checkbox" id="auto-arrange-preview"> Auto-arrange preview</label>
+        <label class="preview-toggle"><input type="checkbox" id="classic-layout"<?= $standardAdmin ? ' checked' : '' ?>> Classic layout</label>
         <label class="preview-toggle"><input type="checkbox" id="show-full-workflow"> Show full workflow</label>
+        <?php if (!$readOnly || $standardAdmin && $hasProcess): ?>
+        <button type="button" id="arrange-layout">Arrange layout</button>
+        <?php endif; ?>
+        <?php if (!$readOnly || $standardAdmin): ?>
+        <button type="button" id="apply-grid-placement" hidden>Use grid directions in Classic</button>
+        <?php endif; ?>
+    </div>
+    <div id="layout-toolbar" class="layout-toolbar" hidden>
+        <button type="button" id="undo-layout" disabled>Undo</button>
+        <button type="button" id="extend-grid-above">Add row above</button>
+        <button type="button" id="extend-grid-below">Add row below</button>
+        <button type="button" id="save-layout"><?= $standardAdmin ? 'Apply grid directions to Classic' : 'Save layout' ?></button>
+        <button type="button" id="cancel-layout">Cancel</button>
+        <span id="layout-status" role="status">Drag a step to an empty grid cell.</span>
     </div>
     <div id="preview-status" role="status"></div>
     <div id="content-flow-chart" class="flow-container-outer" tabindex="0" aria-label="Scrollable process diagram"><?= $diagram ?></div>
@@ -613,8 +738,9 @@ echo str_replace('<', '', $graphics->publishCSS());
         <ol id="work-steps"></ol>
     </section>
     </div>
-    <details id="advanced-editor">
+    <details id="advanced-editor"<?= $standardAdmin ? ' open' : '' ?>>
     <summary>Advanced controls</summary>
+    <p>Classic placement directions are editable here. In a grid view, use <strong>Use grid directions in Classic</strong> to copy the displayed directions into the classic settings.</p>
     <div class="advanced-table">
     <?php if (!$readOnly): ?><?= $svg_chart_refresh ?><?php endif; ?>
     <?php
@@ -627,8 +753,8 @@ echo str_replace('<', '', $graphics->publishCSS());
                 <th><strong>Is Gateway</strong></th>
                 <th><strong>Next Id</strong></th>
                 <th><strong>Next Id (False)</strong></th>
-                <th><strong>Location Next Box</strong></th>
-                <th><strong>Location Next Box<br>(False)</strong></th>
+                <th><strong>Next Element Placement</strong></th>
+                <th><strong>No Branch Placement</strong></th>
                 <th><strong>Condition</strong><br>(gateway, JSON rule)</th>
                 <th>Role</th>
             </tr>';
@@ -762,6 +888,11 @@ const SOURCE_NAME = <?= js($entry['name'] ?? '') ?>;
 const WORKSPACE_NAMES = <?= js(array_column($workspace['processes'] ?? [], 'name')) ?>;
 let HAS_DRAFT = <?= js($workspace['has_draft'] ?? false) ?>;
 const READ_ONLY = <?= js($readOnly) ?>;
+const STANDARD_ADMIN = <?= js($standardAdmin) ?>;
+const STANDARD_LAYOUT_REVISION = <?= js($standardAdmin ? ($definition->layoutRevision ?? null) : null) ?>;
+const SAVED_LAYOUT_CELLS = <?= js(array_column(array_filter($activities_data, static fn (object $node): bool =>
+    isset($node->layout_cell)), 'layout_cell', 'id')) ?>;
+const SAVED_TERMINAL_COLUMNS = <?= js($definition->terminal_columns ?? []) ?>;
 const FOLDERS = <?= js($categories) ?>;
 // Per-session CSRF token (null when a host application handles sign-in). Not a credential:
 // the API also needs the HttpOnly session cookie, which scripts cannot read.
@@ -903,6 +1034,8 @@ $(document).ready(function(){
         setNavigationExpanded(true);
         const library = document.getElementById('template-library');
         library.open = true;
+        const examples = document.getElementById('test-workflows-library');
+        if (examples) { examples.open = true; }
         library.querySelector('summary').focus();
     });
     $('#version-switch').on('change', function () {
@@ -1067,8 +1200,25 @@ $(document).ready(function(){
     var selected_node_id = null;
     let previewTimer;
     let previewRequest;
+    const previewChart = document.getElementById('content-flow-chart');
+    let previewMarkup = previewChart.innerHTML;
+    let renderedNodes = createNodeList(context_tbody);
+    let renderedFirst = stableTarget($('#next_activity_id-0').val());
     let diagramSelectionTimer;
     let writing = false;
+    let savedCells = new Map(Object.entries(SAVED_LAYOUT_CELLS).map(([id, cell]) => [Number(id), cell]));
+    for (const [type, id] of [['start', 0], ['end', MAX_INT_ID]]) {
+        if (Number.isInteger(SAVED_TERMINAL_COLUMNS[type])) {
+            savedCells.set(id, {column: SAVED_TERMINAL_COLUMNS[type], row: 0});
+        }
+    }
+    let arranging = false;
+    let layoutCells;
+    let previewGrid;
+    let layoutUndo = [];
+    let firstGridRow = -2;
+    let lastGridRow = 2;
+    let drag;
 
     function destinationLabel(name, gateway) {
         if (!gateway) { return 'What happens next?'; }
@@ -1078,14 +1228,6 @@ $(document).ready(function(){
     function destinationField(id, name, label) {
         const select = $('<select>', {id: 'step-' + name + '-' + id, 'data-link': name, disabled: READ_ONLY})
             .on('change', function () {
-                if (id !== 0 && this.value) {
-                    const currentStep = Number(rowField(rowForNode(id), 'id'));
-                    const target = Number(this.value);
-                    const reverse = target < currentStep;
-                    const otherBranch = name === 'next_activity_id_on_false';
-                    const angle = otherBranch ? (reverse ? 225 : 270) : (reverse ? 180 : 0);
-                    $('#' + (otherBranch ? 'flow_direction_on_false-' : 'flow_direction-') + id).val(String(angle));
-                }
                 $('#' + name + '-' + id).val(this.value).trigger('change');
             });
         return $('<label>').text(label).append(select);
@@ -1183,13 +1325,13 @@ $(document).ready(function(){
         dirty = value;
         $("#dirty-flag").prop("hidden", !value);
         if (value) { $('#save-status').empty(); }
-        $('#publish-process').prop('disabled', writing || (!HAS_DRAFT && !dirty));
+        $('#publish-process').prop('disabled', writing || arranging || (!HAS_DRAFT && !dirty));
     }
 
     function setWriting(value) {
         writing = value;
-        $('#save-draft').prop('disabled', value);
-        $('#publish-process').prop('disabled', value || (!HAS_DRAFT && !dirty));
+        $('#save-draft').prop('disabled', value || arranging);
+        $('#publish-process').prop('disabled', value || arranging || (!HAS_DRAFT && !dirty));
         $('#content-area-0 .editor-columns, #advanced-editor').prop('inert', value);
     }
 
@@ -1445,6 +1587,7 @@ $(document).ready(function(){
     }
 
     $("#content-flow-chart").on("click", ".process-box", function(event){
+        if (arranging) { return; }
         const id = Number(this.id.slice(4));
         clearTimeout(diagramSelectionTimer);
         selectNode(id);
@@ -1612,10 +1755,299 @@ $(document).ready(function(){
         }
     }
 
+    function placementControls() {
+        return context_tbody.find('select[name^="flow_direction-"], select[name^="flow_direction_on_false-"]');
+    }
+
+    function gridPlacements(grid) {
+        const nodes = new Map(renderedNodes.map(node => [node.id, node]));
+        return placementControls().get().map(control => {
+            const row = control.closest('tr');
+            const id = stableNodeId(row);
+            const node = nodes.get(id);
+            const noBranch = control.name.startsWith('flow_direction_on_false-');
+            const target = id === 0 ? renderedFirst : noBranch
+                ? node?.next_activity_id_on_false : node?.next_activity_id;
+            const from = grid.cells.get(id);
+            const to = grid.cells.get(target);
+            return {
+                control, id, target,
+                currentTarget: stableTarget(rowField(row, noBranch ? 'next_activity_id_on_false' : 'next_activity_id')),
+                dx: from && to ? Math.sign(to.column - from.column) : null,
+                dy: from && to ? Math.sign(to.row - from.row) : null
+            };
+        });
+    }
+
+    function updatePlacementTable(grid) {
+        const showingGrid = Boolean(grid?.columnWidth);
+        context_tbody.find('.grid-placement').remove();
+        placementControls().prop('hidden', showingGrid);
+        $('#apply-grid-placement').prop('hidden', !showingGrid || arranging);
+        if (!showingGrid) { return; }
+        for (const {control, dx, dy} of gridPlacements(grid)) {
+            const horizontal = dx > 0 ? 'Right' : dx < 0 ? 'Left' : '';
+            const vertical = dy > 0 ? 'Down' : dy < 0 ? 'Up' : '';
+            const label = dx === null ? 'Unavailable' : [horizontal, vertical].filter(Boolean).join(' / ') || 'Same step';
+            $(control).after($('<span>', {class: 'grid-placement', text: label}));
+        }
+    }
+
+    function copyGridDirections() {
+        if (writing || !previewGrid?.columnWidth) { return false; }
+        const placements = gridPlacements(previewGrid);
+        if (placements.some(({id, target, currentTarget}) => id !== 0 && target !== currentTarget)) {
+            $('#preview-status').text('Wait for the preview to reflect your latest connections before copying directions.');
+            return false;
+        }
+        const angles = [
+            [{horizontal: -225, vertical: 135}, {horizontal: 90, vertical: 90}, {horizontal: 45, vertical: -315}],
+            [{horizontal: 180, vertical: 180}, null, {horizontal: 0, vertical: 0}],
+            [{horizontal: 225, vertical: -135}, {horizontal: 270, vertical: 270}, {horizontal: -45, vertical: 315}]
+        ];
+        let changed = false;
+        for (const {control, id, target, dx, dy} of placements) {
+            if (id === 0 || dx === null || (dx === 0 && dy === 0)) { continue; }
+            const points = previewChart.querySelector('#linkarr_' + id + '_' + target + '_1 polyline')?.points;
+            const verticalFirst = points?.numberOfItems > 1 && points.getItem(0).x === points.getItem(1).x;
+            const angle = angles[dy + 1][dx + 1][verticalFirst ? 'vertical' : 'horizontal'];
+            if (control.value !== String(angle)) {
+                control.value = String(angle);
+                changed = true;
+            }
+        }
+        if (changed) {
+            if (STANDARD_ADMIN) {
+                $('#auto-arrange-preview').prop('checked', false);
+                $('#classic-layout').prop('checked', true);
+            }
+            tableChanged();
+            $('#save-status').text(STANDARD_ADMIN ? 'Classic directions copied. Save layout to apply them.'
+                : 'Classic directions updated. Save draft to keep them.');
+        } else {
+            $('#save-status').text('Classic directions already match the grid.');
+        }
+        return true;
+    }
+
+    $('#apply-grid-placement').on('click', function () {
+        if (!arranging) { copyGridDirections(); }
+    });
+
+    function renderPreview() {
+        const scrollTop = previewChart.scrollTop;
+        const scrollLeft = previewChart.scrollLeft;
+        previewChart.innerHTML = previewMarkup;
+        const autoArrange = $('#auto-arrange-preview').prop('checked');
+        const classic = $('#classic-layout').prop('checked');
+        const cells = arranging ? layoutCells : (!autoArrange && !classic && savedCells.size ? savedCells : undefined);
+        previewGrid = autoArrange || cells
+            ? DiagramConnectors.draw(previewChart, renderedNodes, autoArrange, cells, arranging ? firstGridRow : -2)
+            : undefined;
+        updatePlacementTable(previewGrid);
+        if (arranging && previewGrid?.columnWidth) {
+            previewChart.style.setProperty('--grid-column', previewGrid.columnWidth + 'px');
+            previewChart.style.setProperty('--grid-row', previewGrid.rowHeight + 'px');
+            for (const id of previewGrid.cells.keys()) {
+                const box = previewChart.querySelector('#node' + id);
+                box.tabIndex = 0;
+                if (id === 0 || id === MAX_INT_ID) { box.title = 'Move left or right along row 0'; }
+            }
+            const grid = previewChart.querySelector('.preview-connectors');
+            const cells = [...previewGrid.cells.values()];
+            grid.setAttribute('width', Math.max(Number(grid.getAttribute('width')),
+                (Math.max(...cells.map(cell => cell.column)) + 2) * previewGrid.columnWidth));
+            const bottomRow = Math.max(lastGridRow, ...cells.map(cell => cell.row));
+            grid.setAttribute('height', Math.max(Number(grid.getAttribute('height')),
+                (bottomRow - previewGrid.topRow + 1) * previewGrid.rowHeight));
+            const rowLabels = document.createElement('div');
+            rowLabels.className = 'layout-row-labels';
+            for (let row = previewGrid.topRow; row <= bottomRow; row++) {
+                const label = document.createElement('span');
+                label.textContent = 'Row ' + row;
+                rowLabels.append(label);
+            }
+            previewChart.append(rowLabels);
+            previewChart.scrollTo(scrollLeft, scrollTop);
+            return;
+        }
+        if (selected_node_id !== null) { selectNode(selected_node_id, 'table'); }
+        else if (previewGrid?.columnWidth) {
+            const start = previewChart.querySelector('#node0');
+            if (start) { previewChart.scrollTop = start.offsetTop - previewChart.clientHeight / 2; }
+        }
+    }
+
+    $('#auto-arrange-preview, #classic-layout').on('change', function () {
+        if (this.checked) {
+            $('#auto-arrange-preview, #classic-layout').not(this).prop('checked', false);
+        }
+        renderPreview();
+    });
+
+    function setArranging(value) {
+        arranging = value;
+        previewChart.classList.toggle('arranging-layout', value);
+        $('#arrange-layout').prop('hidden', value);
+        $('#layout-toolbar').prop('hidden', !value);
+        $('.steps-panel, #advanced-editor .advanced-table, #auto-arrange-preview, #classic-layout, #show-full-workflow').prop('inert', value);
+        setWriting(false);
+        renderPreview();
+    }
+
+    $('#arrange-layout').on('click', function () {
+        if (writing) { return; }
+        clearTimeout(previewTimer);
+        previewRequest?.abort();
+        layoutUndo = [];
+        firstGridRow = -2;
+        lastGridRow = 2;
+        layoutCells = new Map($('#auto-arrange-preview').prop('checked') && previewGrid?.columnWidth
+            ? previewGrid.cells : savedCells);
+        $('#undo-layout').prop('disabled', true);
+        $('#layout-status').text('Drag a step to an empty grid cell.');
+        setArranging(true);
+        if (!previewGrid?.columnWidth) {
+            setArranging(false);
+            $('#preview-status').text('Complete the workflow connections before arranging the layout.');
+            return;
+        }
+        layoutCells = new Map(previewGrid.cells);
+        previewChart.scrollTop = Math.max(0,
+            (.5 - previewGrid.topRow) * previewGrid.rowHeight - previewChart.clientHeight / 2);
+    });
+
+    $('#extend-grid-above, #extend-grid-below').on('click', function () {
+        if (this.id === 'extend-grid-above') {
+            firstGridRow = Math.max(-500, previewGrid.topRow - 1);
+            renderPreview();
+            previewChart.scrollTop = 0;
+        } else {
+            lastGridRow = Math.min(500, Math.max(lastGridRow, ...[...layoutCells.values()].map(cell => cell.row)) + 1);
+            renderPreview();
+            previewChart.scrollTop = previewChart.scrollHeight;
+        }
+    });
+
+    function dropCell(event, id) {
+        const rect = previewChart.getBoundingClientRect();
+        return {
+            column: Math.max(0, Math.min(500, Math.floor((event.clientX - rect.left - previewChart.clientLeft
+                + previewChart.scrollLeft) / previewGrid.columnWidth))),
+            row: id === 0 || id === MAX_INT_ID ? 0 : Math.max(-500, Math.min(500, previewGrid.topRow + Math.floor((event.clientY - rect.top - previewChart.clientTop
+                + previewChart.scrollTop) / previewGrid.rowHeight)))
+        };
+    }
+
+    function moveLayoutStep(id, cell) {
+        const previous = layoutCells.get(id);
+        if (previous.column === cell.column && previous.row === cell.row) { return; }
+        if ([...layoutCells.values()].some(other => other.column === cell.column && other.row === cell.row)) {
+            $('#layout-status').text('That cell is occupied. Choose an empty cell.');
+            return;
+        }
+        layoutUndo.push({id, previous});
+        layoutCells.set(id, cell);
+        renderPreview();
+        if (!previewGrid?.columnWidth) {
+            layoutUndo.pop();
+            layoutCells.set(id, previous);
+            renderPreview();
+            $('#layout-status').text('There is no clear connection from that cell. Try another one.');
+            return;
+        }
+        $('#undo-layout').prop('disabled', false);
+        $('#layout-status').text('Step moved. Save layout to keep the change.');
+        previewChart.querySelector('#node' + id)?.focus({preventScroll: true});
+    }
+
+    previewChart.addEventListener('pointerdown', event => {
+        const box = event.target.closest('.process-box');
+        if (!arranging || writing || !previewGrid?.columnWidth || event.button !== 0 || !box) { return; }
+        const id = Number(box.id.slice(4));
+        if (!layoutCells.has(id)) { return; }
+        event.preventDefault();
+        drag = {id, pointer: event.pointerId};
+        previewChart.setPointerCapture(event.pointerId);
+        box.classList.add('layout-dragging');
+    });
+    previewChart.addEventListener('pointermove', event => {
+        if (drag?.pointer !== event.pointerId) { return; }
+        const {column, row} = dropCell(event, drag.id);
+        previewChart.style.setProperty('--drop-column', column);
+        previewChart.style.setProperty('--drop-row', row - previewGrid.topRow);
+        previewChart.classList.add('layout-drop-visible');
+    });
+    previewChart.addEventListener('pointerup', event => {
+        if (drag?.pointer !== event.pointerId) { return; }
+        const {id} = drag;
+        drag = null;
+        previewChart.classList.remove('layout-drop-visible');
+        previewChart.querySelector('.layout-dragging')?.classList.remove('layout-dragging');
+        const rect = previewChart.getBoundingClientRect();
+        if (event.clientX >= rect.left && event.clientX < rect.right
+            && event.clientY >= rect.top && event.clientY < rect.bottom) {
+            moveLayoutStep(id, dropCell(event, id));
+        }
+    });
+    previewChart.addEventListener('lostpointercapture', () => {
+        drag = null;
+        previewChart.classList.remove('layout-drop-visible');
+        previewChart.querySelector('.layout-dragging')?.classList.remove('layout-dragging');
+    });
+    previewChart.addEventListener('keydown', event => {
+        const offsets = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1]};
+        const offset = offsets[event.key];
+        const id = Number(event.target.id.slice(4));
+        const cell = arranging && !writing && layoutCells.get(id);
+        if (!offset || !cell) { return; }
+        event.preventDefault();
+        if ((id === 0 || id === MAX_INT_ID) && offset[1]) {
+            $('#layout-status').text('Start and End stay on row 0. Move left or right.');
+            return;
+        }
+        const column = cell.column + offset[0];
+        const row = cell.row + offset[1];
+        if (column >= 0 && column <= 500 && Math.abs(row) <= 500) { moveLayoutStep(id, {column, row}); }
+    });
+    $('#undo-layout').on('click', function () {
+        const change = layoutUndo.pop();
+        if (!change) { return; }
+        layoutCells.set(change.id, change.previous);
+        this.disabled = layoutUndo.length === 0;
+        $('#layout-status').text('Last move undone.');
+        renderPreview();
+    });
+    $('#cancel-layout').on('click', () => { setArranging(false); $('#arrange-layout').trigger('focus'); });
+    $('#save-layout').on('click', function () {
+        if (STANDARD_ADMIN) {
+            if (!copyGridDirections()) { return; }
+            $('#auto-arrange-preview').prop('checked', false);
+            $('#classic-layout').prop('checked', true);
+            setArranging(false);
+            clearTimeout(previewTimer);
+            func_refresh_chart();
+            $('#arrange-layout').trigger('focus');
+            return;
+        }
+        if (writing) { return; }
+        const cells = new Map(layoutCells);
+        setWriting(true);
+        saveDraft(cells).done(() => {
+            savedCells = cells;
+            $('#auto-arrange-preview, #classic-layout').prop('checked', false);
+            $('#save-status').text('Layout saved to draft');
+            setArranging(false);
+            $('#arrange-layout').trigger('focus');
+        }).always(() => setWriting(false));
+    });
+
     func_refresh_chart = function(){
         node_list = createNodeList(context_tbody);   // include rows added or edited since the last change event
+        const previewNodes = node_list;
+        const previewFirst = stableTarget($('#next_activity_id-0').val()) || MAX_INT_ID;
         acTVTs_json = JSON.stringify([
-            {id: 0, next_activity_id: stableTarget($('#next_activity_id-0').val()) || MAX_INT_ID},
+            {id: 0, next_activity_id: previewFirst},
             ...node_list
         ]);
         previewRequest?.abort();
@@ -1623,8 +2055,10 @@ $(document).ready(function(){
             url: APFA_API_BASE_URL + '/Process/getProcessDiagram',
             method: 'POST', contentType: 'application/json', dataType: 'html', data: acTVTs_json
         }).done(function (result, status, xhr) {
-            $('#content-flow-chart').empty().append(result);
-            if (selected_node_id !== null) { selectNode(selected_node_id, 'table'); }
+            previewMarkup = result;
+            renderedNodes = previewNodes;
+            renderedFirst = previewFirst;
+            renderPreview();
             $('#preview-status').text(xhr.getResponseHeader('X-APFA-Dangling-Links')
                 ? 'Some missing destinations are shown as Finish process.' : '');
         }).fail(function (xhr, status) {
@@ -1722,7 +2156,7 @@ $(document).ready(function(){
 
     // D1: save the current table as a draft. Every node is sent as modified, rows removed
     // with the delete button are sent as deleted_nodes, and the START row's next node as first_node.
-    function saveDraft() {
+    function saveDraft(cells) {
         node_list = createNodeList(context_tbody);
         const invalidLinks = linkInputs().filter(function () { return stableTarget(this.value) === ''; });
         if (invalidLinks.length) {
@@ -1734,11 +2168,18 @@ $(document).ready(function(){
             tenant_id: TENANT_ID,
             process_id: PROCESS_ID,
             first_node: stableTarget($('#next_activity_id-0').val()),
-            nodes: node_list.map((node, index) => ({...node, modified: true, editor_order: index + 1})),
+            nodes: node_list.map((node, index) => ({...node, modified: true, editor_order: index + 1,
+                layout_cell: cells?.get(node.id)})),
             deleted_nodes: deleted_node_ids.filter(function(id){
                 return !node_list.some(function(n){ return n.id == id; });
             })
         };
+        if (cells) {
+            payload.terminal_columns = {};
+            for (const [type, id] of [['start', 0], ['end', MAX_INT_ID]]) {
+                if (cells.has(id)) { payload.terminal_columns[type] = cells.get(id).column; }
+            }
+        }
         if (variablesChanged) {
             const tasks = new Set(node_list.filter(node => Number(node.is_gateway) === 0).map(node => String(node.id)));
             payload.variables = {inputs: VARIABLE_SETTINGS.inputs,
@@ -1843,6 +2284,7 @@ $(document).ready(function(){
 
     $("#publish-process").click(func_publish);
 
+    renderPreview();
     renderSteps();
     if (PROCESS_ID !== null) {
         inspector = initNodeInspector({
@@ -1853,7 +2295,7 @@ $(document).ready(function(){
             getKind: row => stepKind(row, rowField(row, 'is_gateway') === '1'),
             selectNode,
             tableChanged,
-            canOpen: () => !writing,
+            canOpen: () => !writing && !arranging,
             catalogUrl: APFA_API_BASE_URL + '/Process/getAvailableRoles/' + encodeURIComponent(TENANT_ID),
             parcelUrl: <?= js(WebhookDestination::isParcel(WebhookDestination::PARCEL_URL) ? WebhookDestination::PARCEL_URL : '') ?>,
         });
@@ -1881,7 +2323,115 @@ $(document).ready(function(){
     if (!READ_ONLY) { renderValidation(validateTable()); }
     setDirty(false);
 
-    $(window).on("beforeunload", function(){ return dirty ? true : undefined; });
+    if (STANDARD_ADMIN) {
+        const catalog = document.getElementById('standard-process-list');
+        $('#standard-process-search').on('input', function () {
+            const term = this.value.trim().toLocaleLowerCase();
+            if (term) { catalog.open = true; }
+            const templates = catalog.querySelectorAll('[data-standard-template]');
+            for (const item of templates) { item.hidden = !item.textContent.trim().toLocaleLowerCase().includes(term); }
+            for (const folder of catalog.querySelectorAll('[data-standard-folder]')) {
+                folder.hidden = !folder.querySelector('[data-standard-template]:not([hidden])');
+            }
+        });
+        if (PROCESS_ID !== null) {
+            const controls = placementControls().get().filter(control => stableNodeId(control.closest('tr')) !== 0);
+            const original = new Map(controls.map(control => [control, control.value]));
+            const button = $('#save-standard-layout');
+            const receiptKey = 'apfa:standard-layout:' + PROCESS_ID + ':' + ACTIVE_VERSION;
+            const changed = () => controls.filter(control => control.value !== original.get(control));
+            function clearPlacementErrors() {
+                $('.standard-placement-error').remove();
+                for (const control of controls) {
+                    control.removeAttribute('aria-invalid');
+                    control.removeAttribute('aria-describedby');
+                }
+            }
+            for (const control of controls) {
+                control.disabled = false;
+                control.setAttribute('aria-label', control.name.startsWith('flow_direction_on_false-')
+                    ? 'No branch placement' : 'Next Element Placement');
+            }
+            $('#tbody-activities').on('change', 'select[name^="flow_direction"]', function () {
+                clearPlacementErrors();
+                $(this).closest('tr').find('.field-error').remove();
+                setDirty(changed().length > 0);
+            });
+            $('#apply-grid-placement, #save-layout').on('click', function () {
+                clearPlacementErrors();
+                setDirty(changed().length > 0);
+            });
+            if (sessionStorage.getItem(receiptKey)) {
+                sessionStorage.removeItem(receiptKey);
+                $('#save-status').text('Layout saved. Showing the reloaded Standard definition.');
+            }
+            $('#discard-standard-layout').on('click', function () {
+                setDirty(false);
+                location.reload();
+            });
+            button.on('click', async function () {
+                if (writing) { return; }
+                const wasArranging = arranging;
+                if (wasArranging) {
+                    // Apply the grid through the same path as its toolbar action.
+                    $('#save-layout').trigger('click');
+                    if (arranging) {
+                        $('#save-status').text('The grid is not ready. Check the preview before saving.');
+                        return;
+                    }
+                }
+                clearPlacementErrors();
+                const edits = new Map();
+                for (const control of changed()) {
+                    const id = stableNodeId(control.closest('tr'));
+                    const field = control.name.startsWith('flow_direction_on_false-') ? 'flow_direction_on_false' : 'flow_direction';
+                    if (!edits.has(id)) { edits.set(id, {id}); }
+                    edits.get(id)[field] = Number(control.value);
+                }
+                if (!edits.size) {
+                    $('#save-status').text(wasArranging
+                        ? 'The new grid positions have the same Classic directions. Change a connector’s direction to save a layout change.'
+                        : 'No Classic placement changes to save. Open Arrange layout or edit a placement under Advanced controls.');
+                    return;
+                }
+                setWriting(true);
+                button.prop('disabled', true);
+                $('#discard-standard-layout').prop('disabled', true);
+                try {
+                    const response = await fetch(APFA_API_BASE_URL + '/Process/saveStandardLayout', {
+                        method: 'POST',
+                        headers: {'Content-Type': 'application/json', 'X-CSRF-Token': CSRF_TOKEN},
+                        body: JSON.stringify({process_id: PROCESS_ID, version: ACTIVE_VERSION,
+                            revision: STANDARD_LAYOUT_REVISION, changes: [...edits.values()]})
+                    });
+                    const result = await response.json();
+                    if (!response.ok) {
+                        for (const error of result.errors ?? []) {
+                            const control = document.getElementById(error.field + '-' + error.node_key);
+                            if (!controls.includes(control)) { continue; }
+                            const id = 'placement-error-' + control.id;
+                            $(control).after($('<span>', {id, class: 'standard-placement-error', text: error.message}));
+                            control.setAttribute('aria-invalid', 'true');
+                            control.setAttribute('aria-describedby', id);
+                        }
+                        $('#save-status').text(result.message || 'Could not save the layout.');
+                        return;
+                    }
+                    sessionStorage.setItem(receiptKey, 'saved');
+                    setDirty(false);
+                    location.reload();
+                } catch {
+                    $('#save-status').text('Could not confirm the save. Reload the Standard definition before retrying.');
+                } finally {
+                    setWriting(false);
+                    button.prop('disabled', false);
+                    $('#discard-standard-layout').prop('disabled', false);
+                }
+            });
+        }
+    }
+
+    $(window).on("beforeunload", function(){ return dirty || (arranging && layoutUndo.length) ? true : undefined; });
 });
 </script>
 
