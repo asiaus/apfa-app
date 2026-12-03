@@ -110,6 +110,7 @@
 .studio #studio-panel-pin:is(:hover, [aria-pressed="true"]) { background: var(--apfa-rail-selected); }
 #studio-panel-pin[aria-pressed="true"] svg { transform: rotate(30deg); fill: currentColor; }
 .studio .studio-workspace-context { display: block; width: fit-content; color: var(--apfa-muted); font-size: .875rem; }
+.studio .studio-home-tasks { display: none; }
 .studio-home-organization { padding: .75rem; background: var(--apfa-rail-selected); border-radius: var(--apfa-radius); font-weight: 650; }
 .studio-space-list { max-block-size: min(62dvh, 30rem); overflow: auto; list-style: none; padding: 0; margin-block: .5rem 1rem; }
 .studio-space-list li + li { border-block-start: 1px solid var(--apfa-rail-selected); }
@@ -170,6 +171,9 @@
     .studio-panel-popup .studio-rail { z-index: 7; box-shadow: .5rem 0 1.5rem #0004; }
 }
 @media (max-width: 1023px) {
+    .studio-home-context { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .75rem; min-width: 0; }
+    .studio-home-context .studio-workspace-context { max-width: 100%; overflow-wrap: anywhere; }
+    .studio .studio-home-tasks { display: inline-flex; min-height: 44px; max-width: 100%; }
     .studio-navigation:not(.studio-nav-dialog .studio-navigation) { display: none; }
     .studio .studio-nav-dialog { width: min(100%, 25rem); }
     .studio-nav-dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); overflow: visible; }

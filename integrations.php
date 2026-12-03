@@ -125,16 +125,23 @@ $connectionItems = $connectionStore?->list($tenant, $principal->id) ?? [];
     <section class="tracker-card" aria-labelledby="connected-senders">
         <div class="studio-list-heading">
             <h2 id="connected-senders" tabindex="-1">Connected email senders</h2>
-            <button type="button" class="primary" data-studio-show-dialog="new-connection" aria-label="New connection">New</button>
+            <?php if ($store !== null): ?>
+                <button type="button" class="primary" data-studio-show-dialog="new-connection" aria-label="New connection">New</button>
+            <?php endif; ?>
         </div>
-        <?php require __DIR__ . '/partials/studio-connection-list.php'; ?>
+        <?php if ($store === null): ?>
+            <p id="sender-storage-status" role="status">Private mailbox storage is unavailable. Ask your APFA administrator to configure
+                <code>APFA_MAILBOX_DIRECTORY</code> and <code>APFA_MAILBOX_KEY</code> before you add an email sender.</p>
+        <?php else: ?>
+            <?php require __DIR__ . '/partials/studio-connection-list.php'; ?>
+        <?php endif; ?>
     </section>
 </main>
+<?php if ($store !== null): ?>
     <dialog id="new-connection" class="studio-list-dialog" aria-labelledby="add-sender"<?= $error !== '' || ($_GET['new'] ?? null) === '1' ? ' data-studio-dialog-on-load' : '' ?>>
         <h2 id="add-sender" tabindex="-1">Add an email sender</h2>
         <p>Use the provider’s outgoing SMTP server. The password is stored encrypted and used only on the server.</p>
         <?php if ($error !== ''): ?><p id="sender-error" class="studio-error" role="alert"><?= e($error) ?></p><?php endif; ?>
-        <?php if ($store === null): ?><p class="studio-error" role="status">Private mailbox storage is unavailable on this deployment. An administrator must enable it before you can add an email sender.</p><?php else: ?>
         <form method="post" action="<?= e($self) ?>" class="mailbox-form"<?= $error === '' ? '' : ' aria-describedby="sender-error"' ?>>
             <input type="hidden" name="csrf_token" value="<?= e($csrf) ?>">
             <label>Connection name <input name="label" maxlength="80" value="<?= e(senderValue('label', 80)) ?>" required></label>
@@ -148,8 +155,8 @@ $connectionItems = $connectionStore?->list($tenant, $principal->id) ?? [];
             <button type="submit" class="primary">Save sender</button>
             <p class="studio-form-status" role="status"></p>
         </form>
-        <?php endif; ?>
-        <form method="dialog"><button type="submit"><?= $store === null ? 'Close' : 'Cancel' ?></button></form>
+        <form method="dialog"><button type="submit">Cancel</button></form>
     </dialog>
+<?php endif; ?>
 </body>
 </html>

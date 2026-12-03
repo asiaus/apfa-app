@@ -1,6 +1,8 @@
 <?php
 declare(strict_types=1);
 
+use APFA\Engine\ProcessRepository;
+
 function renderLibrary(array $items, string $base, bool $workspace, array $activePath, ?string $source,
                        ?int $activeVersion, array $organizations, string $section = 'reference', bool $management = true): void
 {

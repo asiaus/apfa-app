@@ -286,9 +286,16 @@
     desktop.addEventListener('change', placeRail);
     if (panel === 'history') { panels.get(panel).open = true; }
     placeRail();
-    if (rail.hasAttribute('data-focus-process') && panel === 'processes') {
-        const current = rail.querySelector('[data-studio-process][aria-current="page"]');
-        selectPanel('processes', popupTrigger, current);
+    const draftLanding = rail.hasAttribute('data-draft-landing');
+    if (draftLanding || (rail.hasAttribute('data-focus-process') && panel === 'processes')) {
+        if (draftLanding && !desktop.matches) {
+            rememberPanel('processes');
+            update();
+            document.getElementById('studio-draft-title').focus({preventScroll: true});
+        } else {
+            const current = rail.querySelector('[data-studio-process][aria-current="page"]');
+            selectPanel('processes', popupTrigger, current);
+        }
         const url = new URL(location.href);
         url.searchParams.delete('navigation');
         history.replaceState(history.state, '', url);

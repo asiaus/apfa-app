@@ -23,21 +23,23 @@ use APFA\Engine\Runtime\MailboxStore;
     </section>
 <?php endif; ?>
 <?php if ($integrationLink !== null): ?>
+    <?php
+    if (!isset($connectionItems)) {
+        $connectionStore = MailboxStore::configured();
+        $connectionItems = $connectionStore?->list($returnTenant ?? $studioTenant, $principal->id) ?? [];
+    }
+    ?>
     <section data-studio-panel-content="connect" aria-labelledby="studio-connect-title" hidden>
         <div class="studio-list-heading">
             <h2 id="studio-connect-title" tabindex="-1">Connections</h2>
-            <?php if (($studioRuntimePage ?? null) === 'connect'): ?>
+            <?php if ($connectionStore === null): ?>
+                <a class="studio-list-new" href="<?= e($integrationLink . '#connected-senders') ?>">View connections</a>
+            <?php elseif (($studioRuntimePage ?? null) === 'connect'): ?>
                 <button type="button" data-studio-show-dialog="new-connection" aria-label="New connection">New</button>
             <?php else: ?>
                 <a class="studio-list-new" href="<?= e($integrationLink . '&new=1') ?>" aria-label="New connection">New</a>
             <?php endif; ?>
         </div>
-        <?php
-        if (!isset($connectionItems)) {
-            $connectionStore = MailboxStore::configured();
-            $connectionItems = $connectionStore?->list($returnTenant ?? $studioTenant, $principal->id) ?? [];
-        }
-        require __DIR__ . '/studio-connection-list.php';
-        ?>
+        <?php require __DIR__ . '/studio-connection-list.php'; ?>
     </section>
 <?php endif; ?>

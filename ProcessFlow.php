@@ -381,7 +381,8 @@ $studioCanCreate = $canEditWorkspace || $standardAdmin;
 $studioCanAddFolder = $canEditWorkspace && !$standardAdmin;
 $studioCanCopyCurrent = $canClone && !$preview;
 $navigationRequest = $_GET['navigation'] ?? '';
-$studioInitialPanel = match ($navigationRequest) {
+$draftLanding = $navigationRequest === 'draft-landing' && !$readOnly && !$standardAdmin && ($definition->status ?? null) === 'draft';
+$studioInitialPanel = $draftLanding ? 'processes' : match ($navigationRequest) {
     'history' => 'history',
     'space' => 'space',
     'processes', 'rename', 'delete' => $standardAdmin ? 'history' : 'processes',
@@ -414,6 +415,7 @@ $studioCsrf = $csrf_token;
 <?php require __DIR__ . '/partials/studio-launcher.php'; ?>
 <nav class="studio-rail" id="workspace-navigation" aria-label="Workspace" data-initial-panel="<?= e($studioInitialPanel) ?>"
     data-workspace="<?= e($studioTenant) ?>" data-account="<?= e($studioAccount ?? '') ?>"
+    <?= $draftLanding ? 'data-draft-landing' : '' ?>
     <?= $navigationRequest === 'processes' && $hasProcess ? 'data-focus-process' : '' ?>>
     <?php require __DIR__ . '/partials/studio-panel-pin.php'; ?>
     <div data-studio-panel-content="home">
@@ -515,7 +517,12 @@ $studioCsrf = $csrf_token;
         <?php require __DIR__ . '/partials/studio-nav-toggle.php'; ?>
     </div>
     <?php if ($studioWorkspaceName !== null && !$standardAdmin && !$hasProcess): ?>
-        <a class="studio-workspace-context" href="<?= e($standardAdmin ? $returnHome : $workspaceHome) ?>" title="Open workspace overview"><?= e($studioWorkspaceName) ?></a>
+        <div class="studio-home-context">
+            <a class="studio-workspace-context" href="<?= e($workspaceHome) ?>" title="Open workspace overview"><?= e($studioWorkspaceName) ?></a>
+            <?php if ($runLink !== null && !$preview && !$choosingWorkspace): ?>
+                <a class="studio-button studio-home-tasks" href="<?= e($runLink . '&view=tasks#tracker-inbox-heading') ?>">Pending tasks</a>
+            <?php endif; ?>
+        </div>
     <?php endif; ?>
     <?php if ($standardAdmin && !$hasProcess): ?>
         <h1 id="standard-admin-heading">Super Process Admin</h1>
@@ -524,7 +531,7 @@ $studioCsrf = $csrf_token;
     <div class="studio-workflow-identity">
     <div class="studio-workflow-title">
         <?php if ($standardAdmin): ?><h2 title="<?= e($entry['name'] ?? 'Process') ?>"><?= e($entry['name'] ?? 'Process') ?></h2>
-        <?php else: ?><h1 title="<?= e($entry['name'] ?? 'Process') ?>"><?= e($entry['name'] ?? 'Process') ?></h1><?php endif; ?>
+        <?php else: ?><h1<?= $draftLanding ? ' id="studio-draft-title" tabindex="-1"' : '' ?> title="<?= e($entry['name'] ?? 'Process') ?>"><?= e($entry['name'] ?? 'Process') ?></h1><?php endif; ?>
     </div>
     <div class="studio-workflow-meta">
         <?php if ($standardAdmin): ?><span id="standard-admin-heading" class="studio-eyebrow">Super Process Admin</span>
@@ -1125,7 +1132,7 @@ $(document).ready(function(){
         const submit = $(this).find(':submit').prop('disabled', true);
         apfaWrite('createProcess', data, 'Create failed').done(result => {
             location.assign(<?= js($designer) ?> + '/' + encodeURIComponent(data.tenant_id) + '/' + result.data.process_id
-                + (STANDARD_WORKSPACE ? '?standard_admin=1&edit=1' + ADMIN_CONTEXT : '?navigation=processes'));
+                + (STANDARD_WORKSPACE ? '?standard_admin=1&edit=1' + ADMIN_CONTEXT : '?navigation=draft-landing'));
         }).always(() => submit.prop('disabled', false));
     });
     $('#new-category, [data-studio-add-folder]').click(() => document.querySelector('#category-modal').showModal());
@@ -2460,7 +2467,7 @@ $(document).ready(function(){
             source_version: cloneSource.version,
             name: this.elements.name.value
         }, 'Clone failed').done(result => {
-            location.assign(<?= js($workspaceUrl) ?> + result.data.process_id + '?navigation=processes');
+            location.assign(<?= js($workspaceUrl) ?> + result.data.process_id + '?navigation=draft-landing');
         }).always(() => submit.prop('disabled', false));
     });
 
