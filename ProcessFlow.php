@@ -388,6 +388,7 @@ $canRun = $publishedView && $csrf_token !== null && $canEditWorkspace
     && $activeVersion === max($workspace['versions']);
 $useVariableStart = $canRun && (!$showRunHistory || !empty($definition->variables['inputs']));
 $canRunParcel = $canRun && !$useVariableStart;
+$canTestDraft = $hasProcess && !$readOnly && !$standardAdmin && $csrf_token !== null;
 $runTracker = dirname($designer) . '/run.php?tenant=' . rawurlencode((string) $tenant_id);
 $integrations = dirname($designer) . '/integrations.php?tenant=' . rawurlencode((string) $tenant_id);
 $emailSenders = !$standardAdmin && $csrf_token !== null && $tenant_id !== null && $canEditWorkspace
@@ -407,6 +408,7 @@ $emailSenders = !$standardAdmin && $csrf_token !== null && $tenant_id !== null &
 <?php 
 $fileList = array( 'apfa.css', 'container-0-home.css', 'container-1-navbar.css', 'container-2-sidebar.css', 'container-8-modal.css', 'container-6-table.css', 'container-7-svg-button.css', 'container-9-workspace.css', 'container-10-drawer.css');
 $fileList[] = 'container-12-variables.css';
+if ($canTestDraft) { $fileList[] = 'container-13-draft-test.css'; }
 
 $dirPath = 'css/';
 foreach($fileList as $fileName)
@@ -425,6 +427,7 @@ echo str_replace('<', '', $graphics->publishCSS());
 <script src="<?= e(dirname($designer) . '/js/node-inspector.js?v=action-pins') ?>"></script>
 <script src="<?= e(dirname($designer) . '/js/variable-controls.js') ?>"></script>
 <script src="<?= e(dirname($designer) . '/js/variables.js') ?>"></script>
+<?php if ($canTestDraft): ?><script src="<?= e(dirname($designer) . '/js/draft-test.js') ?>"></script><?php endif; ?>
 <?php if ($showRunHistory): ?><script src="<?= e(dirname($designer) . '/js/parcel-runs.js') ?>" defer></script><?php endif; ?>
 
 </head>
@@ -503,6 +506,7 @@ echo str_replace('<', '', $graphics->publishCSS());
     <?php if ($hasProcess && !$readOnly): ?>
     <div class="workspace-actions" role="group" aria-label="Draft actions">
         <button type="button" id="save-draft">Save draft</button>
+        <?php if ($canTestDraft): ?><button type="button" id="test-draft" aria-haspopup="dialog">Test draft</button><?php endif; ?>
         <button type="button" id="publish-process" class="primary">Publish</button>
     </div>
     <?php endif; ?>
@@ -907,6 +911,7 @@ echo str_replace('<', '', $graphics->publishCSS());
     require __DIR__ . '/partials/node-inspector.php';
     require __DIR__ . '/partials/variables.php';
 } ?>
+<?php if ($canTestDraft) { require __DIR__ . '/partials/draft-test.php'; } ?>
 
 <script>
 const MAX_INT_ID = <?= (int) BPMN::MAX_INT_ID ?>;
@@ -1273,6 +1278,22 @@ $(document).ready(function(){
         }
     }
     let arranging = false;
+    <?php if ($canTestDraft): ?>
+    initDraftTest({
+        endpoint: APFA_API_BASE_URL + '/Process/testDraft', tenant: TENANT_ID, process: PROCESS_ID, csrf: CSRF_TOKEN,
+        snapshot() {
+            const nodes = nodeRows(context_tbody).map(function () {
+                const {id, title, is_gateway, next_activity_id, next_activity_id_on_false, condition_expr} = createNodeFromRow(this);
+                return {id, title, is_gateway, next_activity_id, next_activity_id_on_false, condition_expr,
+                    hooks: JSON.parse(this.dataset.hooks || '[]')};
+            }).get();
+            const tasks = new Set(nodes.filter(node => node.is_gateway === 0).map(node => String(node.id)));
+            return {first_node: stableTarget($('#next_activity_id-0').val()), nodes,
+                variables: {inputs: VARIABLE_SETTINGS.inputs,
+                    steps: Object.fromEntries(Object.entries(VARIABLE_SETTINGS.steps).filter(([id]) => tasks.has(id)))}};
+        },
+    });
+    <?php endif; ?>
     let layoutCells;
     let previewGrid;
     let layoutUndo = [];
@@ -1391,6 +1412,7 @@ $(document).ready(function(){
     function setWriting(value) {
         writing = value;
         $('#save-draft').prop('disabled', value || arranging);
+        $('#test-draft').prop('disabled', value);
         $('#publish-process').prop('disabled', value || arranging || (!HAS_DRAFT && !dirty));
         $('#content-area-0 .editor-columns, #advanced-editor').prop('inert', value);
     }
