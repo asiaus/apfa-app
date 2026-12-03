@@ -422,7 +422,7 @@ echo str_replace('<', '', $graphics->publishCSS());
 <script src="<?= e(dirname($designer) . '/js/jquery-3.5.1.min.js') ?>"></script>
 <script src="<?= e(dirname($designer) . '/js/connector-routing.js?v=end-grid-row') ?>"></script>
 <script src="<?= e(dirname($designer) . '/js/process-view.js') ?>"></script>
-<script src="<?= e(dirname($designer) . '/js/node-inspector.js?v=keyboard') ?>"></script>
+<script src="<?= e(dirname($designer) . '/js/node-inspector.js?v=action-pins') ?>"></script>
 <script src="<?= e(dirname($designer) . '/js/variable-controls.js') ?>"></script>
 <script src="<?= e(dirname($designer) . '/js/variables.js') ?>"></script>
 <?php if ($showRunHistory): ?><script src="<?= e(dirname($designer) . '/js/parcel-runs.js') ?>" defer></script><?php endif; ?>

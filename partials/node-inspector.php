@@ -32,7 +32,7 @@ declare(strict_types=1);
         <fieldset <?= $readOnly ? 'disabled' : '' ?>>
             <legend>Send email and wait for response</legend>
             <label for="approval-sender">Sender mailbox</label>
-            <select id="approval-sender">
+            <select id="approval-sender" aria-describedby="approval-sender-status">
                 <option value="">Choose a sender</option>
                 <?php foreach ($emailSenders as $sender): ?>
                     <option value="<?= e($sender['id']) ?>"><?= e($sender['label'] . ' · ' . $sender['sender']) ?></option>
@@ -50,11 +50,12 @@ declare(strict_types=1);
         <fieldset <?= $readOnly ? 'disabled' : '' ?>>
             <legend>Action</legend>
             <label for="webhook-action">Action type</label>
-            <select id="webhook-action">
+            <select id="webhook-action" aria-describedby="webhook-action-status">
                 <option value="">No automatic action configured here</option>
                 <option value="webhook">Call webhook</option>
                 <option value="local_record">Save local record</option>
             </select>
+            <p id="webhook-action-status" class="inspector-help" role="status"></p>
             <p id="webhook-preserved" class="inspector-help" hidden>Other hook settings on this step are preserved.</p>
             <div id="webhook-fields" hidden>
                 <div id="webhook-endpoint">

@@ -11,12 +11,14 @@ function initNodeInspector({chart, diagramView, getRow, getTitle, isGateway, get
     const recipientKey = document.getElementById('approval-recipient-key');
     const senderStatus = document.getElementById('approval-sender-status');
     const actionType = document.getElementById('webhook-action');
+    const actionStatus = document.getElementById('webhook-action-status');
     const fields = document.getElementById('webhook-fields');
     const url = document.getElementById('webhook-url');
     const method = document.getElementById('webhook-method');
     const inputs = document.getElementById('webhook-inputs');
     const outputs = document.getElementById('webhook-outputs');
     const record = document.getElementById('local-record-key');
+    const versionPin = '_apfa_action_version';
     const keyPattern = '[A-Za-z_][A-Za-z0-9_]{0,63}';
     const key = new RegExp('^' + keyPattern + '$');
     const mapping = new RegExp('^(' + keyPattern + '(?:\\.' + keyPattern + '){0,7})\\s*=\\s*(' + keyPattern + ')$');
@@ -26,6 +28,10 @@ function initNodeInspector({chart, diagramView, getRow, getTitle, isGateway, get
     let trigger;
     let hooks;
     let hookIndex;
+
+    function isPinned(hook) {
+        return Object.hasOwn(hook?.hook_config ?? {}, versionPin);
+    }
 
     function fieldError(field, message = '') {
         document.getElementById(field.id + '-error').textContent = message;
@@ -49,6 +55,7 @@ function initNodeInspector({chart, diagramView, getRow, getTitle, isGateway, get
             && typeof hook.hook_config.output_map === 'object'));
         const config = hooks[hookIndex]?.hook_config;
         const parcel = row.dataset.browserRun === 'parcel_quote';
+        actionStatus.textContent = '';
         actionType.value = hooks[hookIndex]?.channel ?? '';
         showFields();
         url.value = config?.url ?? (parcel ? parcelUrl : '');
@@ -65,11 +72,15 @@ function initNodeInspector({chart, diagramView, getRow, getTitle, isGateway, get
     emailAction.addEventListener('submit', event => {
         event.preventDefault();
         if (input.readOnly || !canOpen()) { return; }
+        const previous = hooks.find(hook => hook.channel === 'guest_approval');
+        if (isPinned(previous) && (previous.hook_config.mailbox_id != null) !== Boolean(sender.value)) {
+            senderStatus.textContent = 'Changing between the deployment sender and a mailbox requires choosing an action version through the definition API.';
+            return;
+        }
         if (!sender.value || !key.test(recipientKey.value.trim())) {
             senderStatus.textContent = 'Choose a sender and enter a valid recipient email variable.';
             return;
         }
-        const previous = hooks.find(hook => hook.channel === 'guest_approval');
         const hook = previous || {execution_mode: 'manual', channel: 'guest_approval', timeout_hours: 24};
         hook.hook_config = {...hook.hook_config, mailbox_id: sender.value, recipient_key: recipientKey.value.trim()};
         const updated = JSON.stringify([hook]);
@@ -88,6 +99,12 @@ function initNodeInspector({chart, diagramView, getRow, getTitle, isGateway, get
     function applyAction(event) {
         event.preventDefault();
         if (input.readOnly || !canOpen()) { return; }
+        const previous = hooks[hookIndex];
+        actionStatus.textContent = '';
+        if (isPinned(previous) && previous.channel !== actionType.value) {
+            actionStatus.textContent = 'This action has a pinned version. To change or remove it, update the hook through the definition API.';
+            return;
+        }
         [url, method, inputs, outputs, record].forEach(field => fieldError(field));
         if (actionType.value) {
             const local = actionType.value === 'local_record';
@@ -115,7 +132,6 @@ function initNodeInspector({chart, diagramView, getRow, getTitle, isGateway, get
             }
             const invalid = action.querySelector('[aria-invalid="true"]');
             if (invalid) { invalid.focus(); return; }
-            const previous = hooks[hookIndex];
             const hook = previous?.channel === actionType.value ? previous
                 : {execution_mode: 'automatic', channel: actionType.value};
             hook.hook_config = local
