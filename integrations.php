@@ -150,7 +150,7 @@ $mailboxes = $store?->list($tenant, $principal->id) ?? [];
                 <select name="port"><option value="465">TLS (465)</option><option value="587"<?= senderValue('port', 3) === '587' ? ' selected' : '' ?>>STARTTLS (587)</option></select>
             </label>
             <label>Sender email <input name="sender" type="email" maxlength="254" value="<?= e(senderValue('sender', 254)) ?>" required></label>
-            <label>SMTP user ID <input name="username" maxlength="254" autocomplete="off" value="<?= e(senderValue('username', 254)) ?>" required></label>
+            <label>SMTP user ID <input name="username" maxlength="254" autocomplete="off" required></label>
             <label>SMTP password <input name="password" type="password" maxlength="1024" autocomplete="new-password" required></label>
             <button type="submit" class="primary">Save sender</button>
             <p class="studio-form-status" role="status"></p>
