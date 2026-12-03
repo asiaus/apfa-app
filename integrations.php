@@ -3,7 +3,6 @@ declare(strict_types=1);
 
 use APFA\Api\Auth\StudioSession;
 use APFA\Api\Auth\WorkflowPolicy;
-use APFA\Api\Controllers\ProcessController;
 use APFA\Api\ServiceRegistry;
 use APFA\Engine\Auth\AuthenticationException;
 use APFA\Engine\Auth\AuthorizationException;
@@ -16,9 +15,9 @@ ini_set('display_errors', '0');
 header('Cache-Control: private, no-store');
 require dirname(__DIR__) . '/bootstrap.php';
 
-function e(string $value): string
+function e(mixed $value): string
 {
-    return htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+    return htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 }
 
 function senderValue(string $field, int $limit): string
@@ -86,7 +85,8 @@ if ($method === 'POST') {
         $error = 'The mailbox could not be saved.';
     }
 }
-$mailboxes = $store?->list($tenant, $principal->id) ?? [];
+$connectionStore = $store;
+$connectionItems = $connectionStore?->list($tenant, $principal->id) ?? [];
 ?>
 <!doctype html>
 <html lang="en">
@@ -98,51 +98,44 @@ $mailboxes = $store?->list($tenant, $principal->id) ?? [];
     <link rel="stylesheet" href="css/container-11-runs.css">
     <link rel="stylesheet" href="css/container-13-integrations.css">
     <link rel="stylesheet" href="css/container-14-studio.css">
+    <link rel="stylesheet" href="css/container-15-navigation.css">
+    <script src="js/process-view.js" defer></script>
+    <script src="js/studio-run-lists.js" defer></script>
     <script src="js/studio-shell.js" defer></script>
 </head>
 <body class="studio studio-body">
 <a class="studio-skip" href="#main">Skip to main content</a>
-<nav id="workspace-navigation" class="studio-rail" aria-label="Workspace">
-    <?php $workspace = 'ProcessFlow.php/' . rawurlencode($tenant) . '/'; ?>
-    <a class="studio-brand" href="<?= e($workspace . '0') ?>"><strong>APFA</strong> Personal workspace</a>
-    <?php
-    $studioProcesses = (new ProcessController(null, $principal))->workspace($tenant, 0)['processes'];
-    $studioProcessBase = $workspace;
-    $studioSelectedProcess = null;
-    require __DIR__ . '/partials/studio-process-links.php';
-    ?>
-    <a href="<?= e($workspace . '0?catalog=1') ?>">Template library</a>
-    <?php
+<?php
+    $workspace = 'ProcessFlow.php/' . rawurlencode($tenant) . '/';
     $runLink = 'run.php?tenant=' . rawurlencode($tenant);
     $integrationLink = 'integrations.php?tenant=' . rawurlencode($tenant);
-    $adminLink = WorkflowPolicy::canEditStandardLayout($principal) ? 'ProcessFlow.php/__library__/0?standard_admin=1' : null;
-    $activeDestination = 'My Integrations';
+    $adminLink = WorkflowPolicy::canEditStandardLayout($principal) ? 'ProcessFlow.php/__library__/0?standard_admin=1&workspace=' . rawurlencode($tenant) : null;
+    $activeDestination = 'Connect';
+    $studioRuntimePage = $studioRuntimePanel = 'connect';
     $signOutUrl = ($principal->attributes['auth'] ?? null) === 'creator_session' ? 'login.php' : null;
     $studioCsrf = $csrf;
-    require __DIR__ . '/partials/studio-destinations.php';
-    ?>
-</nav>
-<?php require __DIR__ . '/partials/studio-nav-dialog.php'; ?>
+    require __DIR__ . '/partials/studio-workspace-nav.php';
+?>
 <header class="studio-bar">
-    <h1>My Integrations</h1>
+    <div><a class="studio-workspace-context" href="<?= e($workspace . '0') ?>"><?= e($studioWorkspaceName) ?></a>
+    <h1>My Integrations</h1></div>
     <?php require __DIR__ . '/partials/studio-nav-toggle.php'; ?>
 </header>
-<main id="main" class="studio-main studio-split" tabindex="-1">
+<main id="main" class="studio-main" tabindex="-1">
     <section class="tracker-card" aria-labelledby="connected-senders">
-        <h2 id="connected-senders">Connected email senders</h2>
-        <?php if ($mailboxes === []): ?><p>No senders added yet.</p><?php endif; ?>
-        <?php if ($mailboxes !== []): ?>
-        <ul class="mailbox-list"><?php foreach ($mailboxes as $mailbox): ?>
-            <li><strong><?= e($mailbox['label']) ?></strong><span><?= e($mailbox['sender']) ?></span></li>
-        <?php endforeach; ?></ul>
-        <?php endif; ?>
+        <div class="studio-list-heading">
+            <h2 id="connected-senders" tabindex="-1">Connected email senders</h2>
+            <button type="button" class="primary" data-studio-show-dialog="new-connection" aria-label="New connection">New</button>
+        </div>
+        <?php require __DIR__ . '/partials/studio-connection-list.php'; ?>
     </section>
-    <section class="tracker-card" aria-labelledby="add-sender">
-        <h2 id="add-sender">Add an email sender</h2>
+</main>
+    <dialog id="new-connection" class="studio-list-dialog" aria-labelledby="add-sender"<?= $error !== '' || ($_GET['new'] ?? null) === '1' ? ' data-studio-dialog-on-load' : '' ?>>
+        <h2 id="add-sender" tabindex="-1">Add an email sender</h2>
         <p>Use the provider’s outgoing SMTP server. The password is stored encrypted and used only on the server.</p>
         <?php if ($error !== ''): ?><p id="sender-error" class="studio-error" role="alert"><?= e($error) ?></p><?php endif; ?>
-        <?php if ($store === null): ?><p role="status">Private mailbox storage is unavailable on this deployment.</p><?php else: ?>
-        <form method="post" class="mailbox-form"<?= $error === '' ? '' : ' aria-describedby="sender-error"' ?>>
+        <?php if ($store === null): ?><p class="studio-error" role="status">Private mailbox storage is unavailable on this deployment. An administrator must enable it before you can add an email sender.</p><?php else: ?>
+        <form method="post" action="<?= e($self) ?>" class="mailbox-form"<?= $error === '' ? '' : ' aria-describedby="sender-error"' ?>>
             <input type="hidden" name="csrf_token" value="<?= e($csrf) ?>">
             <label>Connection name <input name="label" maxlength="80" value="<?= e(senderValue('label', 80)) ?>" required></label>
             <label>Outbound SMTP server <input name="host" maxlength="253" placeholder="smtp.example.com" value="<?= e(senderValue('host', 253)) ?>" required></label>
@@ -156,7 +149,7 @@ $mailboxes = $store?->list($tenant, $principal->id) ?? [];
             <p class="studio-form-status" role="status"></p>
         </form>
         <?php endif; ?>
-    </section>
-</main>
+        <form method="dialog"><button type="submit"><?= $store === null ? 'Close' : 'Cancel' ?></button></form>
+    </dialog>
 </body>
 </html>

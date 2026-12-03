@@ -14,8 +14,7 @@
     let writing = false;
     let refreshing = false;
     let revision = 0;
-    let listedRuns;
-    let listedTasks;
+    const {refresh: refreshList, waitTime} = StudioRunLists;
     let variableSignature;
     let resendTask;
 
@@ -125,16 +124,6 @@
         }
     }
 
-    function waitTime(seconds) {
-        const minutes = Math.floor(Number(seconds) / 60);
-        if (minutes < 1) { return 'less than a minute'; }
-        if (minutes < 60) { return minutes + (minutes === 1 ? ' minute' : ' minutes'); }
-        const hours = Math.floor(minutes / 60);
-        if (hours < 24) { return hours + (hours === 1 ? ' hour' : ' hours'); }
-        const days = Math.floor(hours / 24);
-        return days + (days === 1 ? ' day' : ' days');
-    }
-
     function showText(id, text) {
         const target = get(id);
         if (target.textContent !== text) { target.textContent = text; }
@@ -219,15 +208,15 @@
         const next = pending ? {
             available: item.sample ? 'Choose Yes to approve the sample or No to send it back.' :
                 (pending.node_type === 'gateway' ? 'Choose Yes or No to move this case forward.' : 'Complete this step to move the case forward.'),
-            assigned_elsewhere: 'This step is absent from your My Tasks because it is assigned to someone else. You can follow its progress in this case.',
-            external: 'This step is handled through its delivery channel, so it does not appear in My Tasks. You can follow its progress here.',
-            expired: 'The task expired and no longer appears in My Tasks. Ask a process maintainer to review the case.',
+            assigned_elsewhere: 'This step is assigned to someone else. You can follow its progress in this case.',
+            external: 'This step is handled through its delivery channel. You can follow its progress here.',
+            expired: 'The task expired and is no longer listed under Pending tasks. Ask a process maintainer to review the case.',
         }[pending.task_access] : '';
         const externalAction = active?.external_register
             ? 'If confirmation is missing, the external service can replay the same callback to verify this record.'
             : active?.external_job?.completion === 'expired'
                 ? 'Ask the integration owner to check the job with the external service before starting a new run.'
-                : 'The external service completes this step. It does not appear in My Tasks.';
+                : 'The external service completes this step.';
         showText('tracker-next-action', external ? externalAction
             : pending?.invitation ? 'The invited reviewer responds through the email link.' : next || '');
         const sampleDecision = item.sample && item.status === 'completed'
@@ -285,46 +274,6 @@
         return '';
     }
 
-    async function listRuns() {
-        const runs = await request('/Creator/myRuns/' + encodeURIComponent(tenant));
-        const serialized = JSON.stringify(runs);
-        if (serialized === listedRuns) { return; }
-        listedRuns = serialized;
-        get('tracker-list').replaceChildren(...runs.map(run => {
-            const row = document.createElement('li');
-            const link = document.createElement('a');
-            link.href = '?tenant=' + encodeURIComponent(tenant) + '&case=' + encodeURIComponent(run.execution_id);
-            link.textContent = run.process_name + ' · #' + run.execution_id + ' · ' + (statuses[run.status] || run.status);
-            if (String(run.execution_id) === execution) { link.setAttribute('aria-current', 'page'); }
-            row.append(link);
-            if (run.current_step) { row.append(' · ' + run.current_step); }
-            return row;
-        }));
-        if (!runs.length) { get('tracker-list').append(Object.assign(document.createElement('li'), {textContent: 'No runs yet.'})); }
-    }
-
-    async function listTasks() {
-        const items = await request('/Creator/myTasks/' + encodeURIComponent(tenant));
-        const rowsWithTime = items.map(({waiting_seconds, ...item}) => ({...item, waiting: waitTime(waiting_seconds)}));
-        const serialized = JSON.stringify(rowsWithTime);
-        if (serialized === listedTasks) { return; }
-        listedTasks = serialized;
-        const rows = rowsWithTime.map(item => {
-            const row = document.createElement('li');
-            const link = document.createElement('a');
-            link.href = '?tenant=' + encodeURIComponent(tenant) + '&case=' + encodeURIComponent(item.execution_id);
-            link.textContent = item.node_title + ' · ' + item.process_name + ' · #' + item.execution_id;
-            if (String(item.execution_id) === execution) { link.setAttribute('aria-current', 'page'); }
-            row.append(link);
-            row.append(' · Waiting for ' + item.waiting);
-            return row;
-        });
-        if (!rows.length) {
-            rows.push(Object.assign(document.createElement('li'), {textContent: 'No assigned tasks waiting.'}));
-        }
-        get('tracker-inbox').replaceChildren(...rows);
-    }
-
     async function refresh() {
         if (refreshing || writing) { return; }
         refreshing = true;
@@ -343,7 +292,7 @@
                     failure = error.message;
                 }
             }
-            if (requestedAt === revision) { await Promise.all([listRuns(), listTasks()]); }
+            if (requestedAt === revision) { await Promise.all([refreshList('runs'), refreshList('tasks')]); }
         } catch (error) {
             failure ||= error.message;
         } finally {
@@ -373,7 +322,7 @@
             await showCase(item);
             showText('tracker-action-status', '');
             if (submittedWithFocus && document.activeElement === document.body) { focusCurrent(); }
-            await Promise.all([listRuns(), listTasks()]);
+            await Promise.all([refreshList('runs'), refreshList('tasks')]);
         } catch (error) {
             showText('tracker-action-status', error.message);
         } finally {

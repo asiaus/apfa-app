@@ -54,6 +54,8 @@ window.ProcessView = (() => {
             item,
             text: (item.querySelector('a').textContent + ' ' + (item.dataset.folder || '')).toLocaleLowerCase(),
         }));
+        const folderEntries = folders ? [...list.querySelectorAll(folders)] : [];
+        let openFolders;
         function filter() {
             const term = input.value.trim().toLocaleLowerCase();
             const words = term ? term.split(/\s+/) : [];
@@ -64,11 +66,14 @@ window.ProcessView = (() => {
                 item.hidden = !words.every(word => text.includes(word));
                 if (!item.hidden) { count++; }
             }
-            if (folders) {
-                for (const folder of list.querySelectorAll(folders)) {
-                    folder.hidden = !folder.querySelector(items + ':not([hidden])');
-                }
+            if (term && !openFolders) { openFolders = new Set(folderEntries.filter(folder => folder.open)); }
+            for (const folder of folderEntries) {
+                folder.hidden = Boolean(term && !folder.querySelector(items + ':not([hidden])'));
+                if (!(folder instanceof HTMLDetailsElement)) { continue; }
+                if (term) { folder.open = !folder.hidden; }
+                else if (openFolders) { folder.open = openFolders.has(folder); }
             }
+            if (!term) { openFolders = null; }
             status.textContent = term ? (count ? count + (count === 1 ? ' template found.' : ' templates found.')
                 : 'No matching templates.') : '';
         }

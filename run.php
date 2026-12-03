@@ -8,7 +8,6 @@ require dirname(__DIR__) . '/bootstrap.php';
 use APFA\Api\Auth\CreatorSession;
 use APFA\Api\Auth\StudioSession;
 use APFA\Api\Auth\WorkflowPolicy;
-use APFA\Api\Controllers\ProcessController;
 use APFA\Api\ServiceRegistry;
 use APFA\Engine\Auth\AuthenticationException;
 use APFA\Engine\Auth\AuthorizationException;
@@ -53,49 +52,46 @@ if ($csrf === null || $tenant === ProcessRepository::LIBRARY_TENANT || !Workflow
 }
 $api = apfa_api_base_url();
 $workspace = 'ProcessFlow.php/' . rawurlencode($tenant) . '/';
+$tasksView = ($_GET['view'] ?? null) === 'tasks';
+$canStartRun = WorkflowPolicy::allows($principal, $tenant, 'write');
+$pageTitle = $tasksView ? 'Pending tasks' : 'Runs';
 ?>
 <!doctype html>
 <html lang="en">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Runs / My Tasks · APFA</title>
+    <title><?= e($pageTitle) ?> · APFA</title>
     <link rel="stylesheet" href="css/apfa.css">
     <link rel="stylesheet" href="css/container-11-runs.css">
     <link rel="stylesheet" href="css/container-12-variables.css">
     <link rel="stylesheet" href="css/container-14-studio.css">
+    <link rel="stylesheet" href="css/container-15-navigation.css">
     <style><?= str_replace('<', '', (new NodeGraphics())->publishCSS()) ?></style>
     <script src="js/variable-controls.js" defer></script>
     <script src="js/connector-routing.js?v=shared-branch-label" defer></script>
     <script src="js/process-view.js" defer></script>
+    <script src="js/studio-run-lists.js" defer></script>
     <script src="js/studio-shell.js" defer></script>
     <script src="js/run-tracker.js?v=routed-diagram" defer></script>
 </head>
 <body class="run-tracker studio studio-body" data-api="<?= e($api) ?>" data-tenant="<?= e($tenant) ?>" data-csrf="<?= e($csrf) ?>"
     data-workspace="<?= e($workspace) ?>">
 <a class="studio-skip" href="#main">Skip to main content</a>
-<nav id="workspace-navigation" class="studio-rail" aria-label="Workspace">
-    <a class="studio-brand" href="<?= e($workspace . '0') ?>"><strong>APFA</strong> Personal workspace</a>
-    <?php
-    $studioProcesses = (new ProcessController(null, $principal))->workspace($tenant, 0)['processes'];
-    $studioProcessBase = $workspace;
-    $studioSelectedProcess = null;
-    require __DIR__ . '/partials/studio-process-links.php';
-    ?>
-    <a href="<?= e($workspace . '0?catalog=1') ?>">Template library</a>
-    <?php
+<?php
     $runLink = 'run.php?tenant=' . rawurlencode($tenant);
-    $integrationLink = WorkflowPolicy::allows($principal, $tenant, 'write') ? 'integrations.php?tenant=' . rawurlencode($tenant) : null;
-    $adminLink = WorkflowPolicy::canEditStandardLayout($principal) ? 'ProcessFlow.php/__library__/0?standard_admin=1' : null;
-    $activeDestination = 'Runs / My Tasks';
+    $integrationLink = $canStartRun ? 'integrations.php?tenant=' . rawurlencode($tenant) : null;
+    $adminLink = WorkflowPolicy::canEditStandardLayout($principal) ? 'ProcessFlow.php/__library__/0?standard_admin=1&workspace=' . rawurlencode($tenant) : null;
+    $activeDestination = $pageTitle;
+    $studioRuntimePage = 'runs';
+    $studioRuntimePanel = $tasksView ? 'tasks' : 'runs';
     $signOutUrl = ($principal->attributes['auth'] ?? null) === 'creator_session' ? 'login.php' : null;
     $studioCsrf = $csrf;
-    require __DIR__ . '/partials/studio-destinations.php';
-    ?>
-</nav>
-<?php require __DIR__ . '/partials/studio-nav-dialog.php'; ?>
+    require __DIR__ . '/partials/studio-workspace-nav.php';
+?>
 <header class="studio-bar">
-    <h1>Runs / My Tasks</h1>
+    <div><a class="studio-workspace-context" href="<?= e($workspace . '0') ?>"><?= e($studioWorkspaceName) ?></a>
+    <h1><?= e($pageTitle) ?></h1></div>
     <?php require __DIR__ . '/partials/studio-nav-toggle.php'; ?>
 </header>
 <main id="main" class="tracker-main studio-main" tabindex="-1">
@@ -159,16 +155,58 @@ $workspace = 'ProcessFlow.php/' . rawurlencode($tenant) . '/';
             <ol id="tracker-history"></ol>
         </section>
     </div>
-    <div class="studio-split tracker-lists">
+    <div class="tracker-lists">
+        <?php if ($tasksView): ?>
         <section class="tracker-card" aria-labelledby="tracker-inbox-heading">
-            <h2 id="tracker-inbox-heading">My Tasks</h2>
-            <ul id="tracker-inbox"></ul>
+            <h2 id="tracker-inbox-heading" tabindex="-1">Pending tasks</h2>
+            <ul id="tracker-inbox" data-studio-run-results="tasks"></ul>
         </section>
+        <?php else: ?>
         <section class="tracker-card" aria-labelledby="tracker-list-heading">
-            <h2 id="tracker-list-heading">My Runs</h2>
-            <ul id="tracker-list"></ul>
+            <div class="studio-list-heading">
+                <h2 id="tracker-list-heading" tabindex="-1">My runs</h2>
+                <?php if ($canStartRun): ?><button type="button" class="primary" data-studio-show-dialog="new-run" aria-label="New run">New</button><?php endif; ?>
+            </div>
+            <div id="tracker-list" data-studio-run-results="runs"></div>
         </section>
+        <?php endif; ?>
     </div>
 </main>
+<?php if ($canStartRun): ?>
+<?php
+$runnableProcesses = static function (array $tree, array $folders = []) use (&$runnableProcesses, $tenant): Generator {
+    foreach ($tree as $item) {
+        if (!$item['is_executable']) {
+            yield from $runnableProcesses($item['children'], [...$folders, $item['name']]);
+            continue;
+        }
+        $published = array_filter($item['versions'], static fn (array $version): bool =>
+            $version['tenant_id'] === $tenant && $version['status'] === 'published');
+        if ($published !== []) {
+            yield ['id' => $item['id'], 'name' => $item['name'], 'folders' => implode(' / ', $folders),
+                'version' => max(array_column($published, 'version'))];
+        }
+    }
+};
+$newRunChoices = iterator_to_array($runnableProcesses($studioProcessTree), false);
+?>
+<dialog id="new-run" class="studio-list-dialog" aria-labelledby="new-run-title"<?= ($_GET['new'] ?? null) === '1' ? ' data-studio-dialog-on-load' : '' ?>>
+    <h2 id="new-run-title">Select a process to run</h2>
+    <?php if ($newRunChoices === []): ?>
+        <p>This workspace has no published processes.</p>
+        <p><a href="<?= e($workspace . '0?navigation=processes') ?>">Go to Your processes</a></p>
+    <?php else: ?>
+        <ul class="studio-run-choices">
+        <?php foreach ($newRunChoices as $choice): ?>
+            <li>
+                <a href="<?= e($workspace . $choice['id'] . '?version=' . $choice['version'] . '&run=1') ?>"><?= e($choice['name']) ?></a>
+                <?php if ($choice['folders'] !== ''): ?><small><?= e($choice['folders']) ?></small><?php endif; ?>
+            </li>
+        <?php endforeach; ?>
+        </ul>
+    <?php endif; ?>
+    <form method="dialog"><button type="submit">Cancel</button></form>
+</dialog>
+<?php endif; ?>
 </body>
 </html>
