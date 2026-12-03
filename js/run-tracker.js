@@ -6,6 +6,7 @@
     const notes = get('tracker-notes');
     const banner = get('tracker-status');
     const diagram = get('tracker-diagram');
+    const diagramView = ProcessView.diagram(diagram);
     const statuses = {running: 'Running', waiting_for_human: 'Waiting for a step', completed: 'Completed',
         failed: 'Failed', pending: 'Pending', cancelled: 'Cancelled'};
     let task = null;
@@ -94,12 +95,8 @@
         let id = current?.current_node_key;
         if (current?.status === 'completed') { id = '2147483647'; }
         if (id === 'start') { id = '0'; }
-        const old = diagram.querySelector('.tracker-active');
-        const next = id ? document.getElementById('node' + id) : null;
-        if (old === next) { return; }
-        old?.classList.remove('tracker-active');
-        next?.classList.add('tracker-active');
-        next?.scrollIntoView({block: 'nearest', inline: 'nearest'});
+        const next = diagramView.mark(id, 'tracker-active', true);
+        if (next) { diagramView.reveal(next); }
     }
 
     async function renderDiagram(item) {
@@ -156,6 +153,7 @@
     function showCase(item) {
         if (item.tenant_id !== tenant) { throw new Error('Execution not found'); }
         current = item;
+        const activeControl = document.activeElement;
         const active = item.tasks.findLast(step => step.node_key === item.current_node_key);
         const external = item.status === 'running' && active?.status === 'pending'
             && (active.external_job || active.external_register);
@@ -190,9 +188,9 @@
             + (pending.invitation ? 'Invited reviewer'
                 : (pending.assigned_person ? 'Assigned person' : pending.assigned_role || 'Run owner')
                     + (pending.channel === 'in_app' ? '' : ' · ' + pending.channel)) : '';
-        get('tracker-current').textContent = (external ? externalStatus(active) : waiting)
+        showText('tracker-current', (external ? externalStatus(active) : waiting)
             || (item.status === 'completed' ? 'All steps are complete.' :
-            (item.status === 'failed' ? (active?.message || 'The process stopped.') : 'No step is waiting for input.'));
+            (item.status === 'failed' ? (active?.message || 'The process stopped.') : 'No step is waiting for input.')));
         get('tracker-current-card').hidden = item.status === 'failed';
         const quote = item.quote_summary;
         const money = new Intl.NumberFormat('en-IN', {style: 'currency', currency: 'INR', maximumFractionDigits: 2, minimumFractionDigits: 0});
@@ -234,6 +232,10 @@
             button.hidden = task?.node_type === 'gateway' ? button.value === 'complete' : button.value !== 'complete';
             button.disabled = writing;
         }
+        if ((previousTask !== task?.task_id && form.contains(activeControl)) ||
+            (activeControl === get('tracker-invitation-resend') && !resendTask)) {
+            focusCurrent();
+        }
         get('tracker-history').replaceChildren(...item.tasks.map(step => {
             const row = document.createElement('li');
             const outcome = step.gateway_outcome === null ? '' : (step.gateway_outcome ? ' · Yes' : ' · No');
@@ -252,6 +254,10 @@
         }));
         showVariables(item);
         return renderDiagram(item);
+    }
+
+    function focusCurrent() {
+        (get('tracker-current-card').hidden ? get('tracker-case-title') : get('tracker-current-heading')).focus();
     }
 
     function externalStatus(step) {
@@ -343,9 +349,11 @@
         writing = true;
         ++revision;
         banner.textContent = '';
+        const submitter = event.submitter;
+        const submittedWithFocus = document.activeElement === submitter;
         for (const button of form.querySelectorAll('button')) { button.disabled = true; }
         try {
-            const decision = event.submitter.value;
+            const decision = submitter.value;
             const item = await request('/Runtime/completeTask', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf},
@@ -354,12 +362,16 @@
                     gateway_decision: decision === 'complete' ? null : decision === 'yes'}),
             });
             await showCase(item);
+            if (submittedWithFocus && document.activeElement === document.body) { focusCurrent(); }
             await Promise.all([listRuns(), listTasks()]);
         } catch (error) {
             banner.textContent = error.message;
         } finally {
             writing = false;
             for (const button of form.querySelectorAll('button')) { button.disabled = false; }
+            if (submittedWithFocus && document.activeElement === document.body && !form.hidden && !submitter.hidden) {
+                submitter.focus();
+            }
         }
     });
 

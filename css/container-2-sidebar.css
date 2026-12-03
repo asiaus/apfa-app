@@ -34,3 +34,24 @@ div.left-bar {
     opacity: .65;
 }
 :is(.delete-library-process, .rename-library-process):is(:hover, :focus-visible) { opacity: 1; }
+.template-search {
+    display: block;
+    margin: .5rem;
+}
+input.template-search {
+    box-sizing: border-box;
+    width: calc(100% - 1rem);
+    min-height: 2rem;
+    font: inherit;
+}
+#template-search-status {
+    margin: .5rem;
+}
+#template-search-status:empty, #standard-process-search-status:empty, .template-folder {
+    display: none;
+}
+.template-search-active .template-folder {
+    display: block;
+    margin: -.25rem .5rem .5rem;
+    overflow-wrap: anywhere;
+}

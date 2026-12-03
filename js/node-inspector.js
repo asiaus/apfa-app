@@ -1,4 +1,4 @@
-function initNodeInspector({chart, getRow, getTitle, isGateway, getKind, selectNode, tableChanged, canOpen, catalogUrl, parcelUrl}) {
+function initNodeInspector({chart, diagramView, getRow, getTitle, isGateway, getKind, selectNode, tableChanged, canOpen, catalogUrl, parcelUrl}) {
     const drawer = document.getElementById('node-inspector');
     const form = document.getElementById('inspector-form');
     const input = document.getElementById('inspector-role');
@@ -211,11 +211,27 @@ function initNodeInspector({chart, getRow, getTitle, isGateway, getKind, selectN
     });
     chart.addEventListener('dblclick', event => {
         const box = event.target.closest('.process-box');
-        if (box) { open(Number(box.id.slice(4)), chart, 'diagram'); }
+        if (box) { open(Number(box.id.slice(4)), box, 'diagram'); }
+    });
+    chart.addEventListener('click', event => {
+        const box = event.target.closest('.process-box[aria-haspopup="dialog"]');
+        if (box && event.detail === 0) { open(Number(box.id.slice(4)), box); }
+    });
+    chart.addEventListener('keydown', event => {
+        const box = event.target.closest('.process-box[aria-haspopup="dialog"]');
+        if (!box || !['Enter', ' '].includes(event.key) || !canOpen()) { return; }
+        event.preventDefault();
+        box.click();
     });
     document.getElementById('inspector-close').addEventListener('click', () => drawer.close());
     document.getElementById('inspector-clear')?.addEventListener('click', () => apply(''));
-    drawer.addEventListener('close', () => (trigger?.isConnected ? trigger : chart).focus({preventScroll: true}));
+    drawer.addEventListener('close', () => {
+        if (trigger?.matches('.process-box')) {
+            diagramView.restoreFocus(trigger.id.slice(4));
+        } else {
+            (trigger?.isConnected ? trigger : chart).focus({preventScroll: true});
+        }
+    });
     input.addEventListener('input', updateLabel);
     form.addEventListener('submit', event => {
         event.preventDefault();

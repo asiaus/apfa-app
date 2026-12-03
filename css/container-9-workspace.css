@@ -96,6 +96,7 @@ button.primary { background: var(--apfa-primary); color: white; border-color: va
     padding: .75rem;
 }
 .preview-panel h2 { margin: 0 0 .35rem; }
+#preview-heading { scroll-margin-top: calc(var(--workspace-header-height, 3.5rem) + 1rem); }
 .preview-toggle { display: flex; align-items: center; gap: .35rem; font-size: .875rem; min-height: 1.75rem; }
 .grid-placement { display: inline-block; padding: .3rem; white-space: nowrap; }
 .layout-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem .5rem; margin: .35rem 0; }

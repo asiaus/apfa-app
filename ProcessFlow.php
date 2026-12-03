@@ -221,14 +221,15 @@ function libraryPath(array $items, ?int $id): array
     return [];
 }
 
-function standardTemplates(array $items): array
+function standardTemplates(array $items, array $folders = []): array
 {
     $templates = [];
     foreach ($items as $item) {
         if ($item['is_executable'] && $item['is_public_pool'] && $item['can_clone']) {
-            $templates[] = $item;
+            $templates[] = $item + ['folder_path' => implode(' / ', $folders)];
         }
-        array_push($templates, ...standardTemplates($item['children']));
+        array_push($templates, ...standardTemplates($item['children'],
+            $item['is_executable'] ? $folders : [...$folders, $item['name']]));
     }
     return $templates;
 }
@@ -420,7 +421,8 @@ echo str_replace('<', '', $graphics->publishCSS());
 
 <script src="<?= e(dirname($designer) . '/js/jquery-3.5.1.min.js') ?>"></script>
 <script src="<?= e(dirname($designer) . '/js/connector-routing.js?v=end-grid-row') ?>"></script>
-<script src="<?= e(dirname($designer) . '/js/node-inspector.js?v=mailboxes1') ?>"></script>
+<script src="<?= e(dirname($designer) . '/js/process-view.js') ?>"></script>
+<script src="<?= e(dirname($designer) . '/js/node-inspector.js?v=keyboard') ?>"></script>
 <script src="<?= e(dirname($designer) . '/js/variable-controls.js') ?>"></script>
 <script src="<?= e(dirname($designer) . '/js/variables.js') ?>"></script>
 <?php if ($showRunHistory): ?><script src="<?= e(dirname($designer) . '/js/parcel-runs.js') ?>" defer></script><?php endif; ?>
@@ -536,9 +538,17 @@ echo str_replace('<', '', $graphics->publishCSS());
     <details class="secondary-panel" id="template-library"<?= $libraryPreview && libraryPath($standardSidebar, $process_id) ? ' open' : '' ?>>
     <summary>Template library</summary>
     <?php $templates = standardTemplates($standardSidebar); ?>
+    <label class="template-search" for="template-search">Find a template by name or folder</label>
+    <input class="template-search" id="template-search" type="search" aria-controls="template-results" autocomplete="off">
+    <p id="template-search-status" role="status"></p>
+    <div id="template-results">
     <?php foreach ($templates as $template): ?>
-        <a class="standard-template" href="<?= e($workspaceUrl . $template['id'] . '?library=1') ?>"<?= $libraryPreview && $process_id === $template['id'] ? ' aria-current="page"' : '' ?>><?= e($template['name']) ?></a>
+        <div data-catalog-template data-folder="<?= e($template['folder_path']) ?>">
+            <a class="standard-template" href="<?= e($workspaceUrl . $template['id'] . '?library=1#preview-heading') ?>"<?= $libraryPreview && $process_id === $template['id'] ? ' aria-current="page"' : '' ?>><?= e($template['name']) ?></a>
+            <?php if ($template['folder_path'] !== ''): ?><small class="template-folder"><?= e($template['folder_path']) ?></small><?php endif; ?>
+        </div>
     <?php endforeach; ?>
+    </div>
     <?php if (!$templates): ?><p>No standard templates available.</p><?php endif; ?>
     <details><summary>Browse by folder</summary>
     <?php renderLibrary($standardSidebar, $workspaceUrl, false, $libraryPreview ? $activePath : [], $sourceTenant, $activeVersion, $organizations); ?>
@@ -631,7 +641,8 @@ echo str_replace('<', '', $graphics->publishCSS());
         <h1 id="standard-admin-heading">Super Process Admin</h1>
         <p>Create Standard processes, edit and publish versions, or correct a published Classic layout.</p>
         <label for="standard-process-search">Search Standard templates</label>
-        <input id="standard-process-search" type="search" autocomplete="off">
+        <input id="standard-process-search" type="search" aria-controls="standard-process-list" autocomplete="off">
+        <p id="standard-process-search-status" role="status"></p>
         <details<?= $hasProcess ? '' : ' open' ?> id="standard-process-list">
             <summary>Standard templates</summary>
             <?php foreach ($workspace['tree'] ?? [] as $category): ?>
@@ -647,7 +658,7 @@ echo str_replace('<', '', $graphics->publishCSS());
                             <h3><?= e($group['name']) ?></h3>
                             <ul>
                             <?php foreach ($group['children'] as $template): if (!$template['is_executable']) { continue; } ?>
-                                <li data-standard-template><a href="<?= e($adminBase . $template['id'] . '?standard_admin=1'
+                                <li data-standard-template data-folder="<?= e($category['name'] . ' / ' . $group['name']) ?>"><a href="<?= e($adminBase . $template['id'] . '?standard_admin=1'
                                     . (array_filter($template['versions'], static fn (array $v): bool => $v['status'] === 'published') ? '' : '&edit=1')) ?>"
                                     <?= $process_id === $template['id'] ? 'aria-current="page"' : '' ?>><?= e($template['name']) ?></a></li>
                             <?php endforeach; ?>
@@ -721,7 +732,7 @@ echo str_replace('<', '', $graphics->publishCSS());
     <div class="editor-columns">
     <section class="preview-panel" aria-labelledby="preview-heading">
     <div class="section-heading">
-        <h2 id="preview-heading">Process preview</h2>
+        <h2 id="preview-heading" tabindex="-1">Process preview</h2>
         <label class="preview-toggle"><input type="checkbox" id="auto-arrange-preview"> Auto-arrange preview</label>
         <label class="preview-toggle"><input type="checkbox" id="classic-layout"<?= $standardAdmin ? ' checked' : '' ?>> Classic layout</label>
         <label class="preview-toggle"><input type="checkbox" id="show-full-workflow"> Show full workflow</label>
@@ -744,7 +755,11 @@ echo str_replace('<', '', $graphics->publishCSS());
         <span id="layout-status" role="status">Drag a step to an empty grid cell.</span>
     </div>
     <div id="preview-status" role="status"></div>
-    <div id="content-flow-chart" class="flow-container-outer" tabindex="0" aria-label="Scrollable process diagram"><?= $diagram ?></div>
+    <?php
+    $diagramId = 'content-flow-chart';
+    $diagramMarkup = $diagram;
+    require __DIR__ . '/partials/process-diagram.php';
+    ?>
     </section>
     <section class="steps-panel" aria-labelledby="steps-heading">
         <div class="section-heading">
@@ -1053,13 +1068,20 @@ $(document).ready(function(){
     stickyObserver.observe(titleBar);
     stickyObserver.observe(previewPanel);
     updateStickyOffsets();
+    const templateLibrary = document.getElementById('template-library');
+    const templateSearch = document.getElementById('template-search');
+    ProcessView.filterTemplates({
+        input: templateSearch,
+        list: templateLibrary,
+        items: '[data-catalog-template]',
+        status: document.getElementById('template-search-status'),
+    });
     $('#browse-templates').click(() => {
         setNavigationExpanded(true);
-        const library = document.getElementById('template-library');
-        library.open = true;
+        templateLibrary.open = true;
         const examples = document.getElementById('test-workflows-library');
         if (examples) { examples.open = true; }
-        library.querySelector('summary').focus();
+        templateSearch.focus();
     });
     $('#version-switch').on('change', function () {
         location.assign(location.pathname + (STANDARD_WORKSPACE
@@ -1238,6 +1260,7 @@ $(document).ready(function(){
     let previewTimer;
     let previewRequest;
     const previewChart = document.getElementById('content-flow-chart');
+    const diagramView = ProcessView.diagram(previewChart);
     let previewMarkup = previewChart.innerHTML;
     let renderedNodes = createNodeList(context_tbody);
     let renderedFirst = stableTarget($('#next_activity_id-0').val());
@@ -1362,7 +1385,6 @@ $(document).ready(function(){
     function setDirty(value) {
         dirty = value;
         $("#dirty-flag").prop("hidden", !value);
-        if (value) { $('#save-status').empty(); }
         $('#publish-process').prop('disabled', writing || arranging || (!HAS_DRAFT && !dirty));
     }
 
@@ -1379,6 +1401,7 @@ $(document).ready(function(){
             const row = rowForNode(Number(this.dataset.node))[0];
             if (row) { $(this).find('.step-kind').text(stepKind(row, rowField(row, 'is_gateway') === '1')); }
         });
+        $('#save-status').empty();
         setDirty(true);
         syncStepFields();
         const problems = validateTable();
@@ -1570,7 +1593,7 @@ $(document).ready(function(){
 
     function clearSelection() {
         selected_node_id = null;
-        $("#content-flow-chart .process-box.apfa-selected").removeClass("apfa-selected");
+        diagramView.mark(null, 'apfa-selected');
         context_tbody.children("tr.apfa-selected").removeClass("apfa-selected");
         $('#work-steps .apfa-selected').removeClass('apfa-selected');
         $('#content-flow-chart .preview-dimmed').removeClass('preview-dimmed');
@@ -1605,9 +1628,8 @@ $(document).ready(function(){
         clearSelection();
         selected_node_id = id;
         var row = rowForNode(id);
-        var box = $("#content-flow-chart").find("#node" + id);
+        const box = diagramView.mark(id, 'apfa-selected');
         row.addClass("apfa-selected");
-        box.addClass("apfa-selected");
         updatePreviewFocus();
         const card = $('#work-steps [data-node="' + id + '"]').addClass('apfa-selected');
         if (from === 'diagram') {
@@ -1615,13 +1637,7 @@ $(document).ready(function(){
             const target = $('#advanced-editor').prop('open') ? row[0] : step;
             target?.scrollIntoView({block: 'center', inline: 'nearest'});
         }
-        if (from === 'table' && box.length) {
-            var chart = document.getElementById("content-flow-chart");
-            var el = box[0];
-            chart.scrollTo({left: Math.max(0, el.offsetLeft - chart.clientWidth / 2 + el.offsetWidth / 2),
-                            top: Math.max(0, el.offsetTop - chart.clientHeight / 2 + el.offsetHeight / 2),
-                            behavior: 'smooth'});
-        }
+        if (from === 'table' && box) { diagramView.reveal(box); }
     }
 
     $("#content-flow-chart").on("click", ".process-box", function(event){
@@ -1629,12 +1645,19 @@ $(document).ready(function(){
         const id = Number(this.id.slice(4));
         clearTimeout(diagramSelectionTimer);
         selectNode(id);
-        if (event.detail < 2) {
+        if (event.detail === 1) {
             // Keep the node under the pointer while a second click can open its inspector.
             diagramSelectionTimer = setTimeout(() => {
                 if (selected_node_id === id) { selectNode(id, 'diagram'); }
             }, 500);
         }
+    });
+    previewChart.addEventListener('focusin', event => {
+        if (arranging) { return; }
+        const box = event.target.closest('.process-box');
+        if (!box) { return; }
+        const id = Number(box.id.slice(4));
+        if (id !== selected_node_id) { selectNode(id); }
     });
 
     context_tbody.on("click focusin", "tr[id^=row_id-]", function(event){
@@ -1874,7 +1897,7 @@ $(document).ready(function(){
             tableChanged();
             $('#save-status').text(STANDARD_ADMIN ? 'Classic directions copied. Save layout to apply them.'
                 : 'Classic directions updated. Save draft to keep them.');
-        } else {
+        } else if (!STANDARD_ADMIN || !$('#save-status').text()) {
             $('#save-status').text('Classic directions already match the grid.');
         }
         return true;
@@ -1885,6 +1908,7 @@ $(document).ready(function(){
     });
 
     function renderPreview() {
+        const focusedNode = diagramView.focusedNode();
         const scrollTop = previewChart.scrollTop;
         const scrollLeft = previewChart.scrollLeft;
         previewChart.innerHTML = previewMarkup;
@@ -1919,13 +1943,18 @@ $(document).ready(function(){
             }
             previewChart.append(rowLabels);
             previewChart.scrollTo(scrollLeft, scrollTop);
+            diagramView.restoreFocus(focusedNode);
             return;
         }
-        if (selected_node_id !== null) { selectNode(selected_node_id, 'table'); }
+        if (!arranging) {
+            diagramView.enableNodeFocus(id => id !== 0 && id !== MAX_INT_ID && rowForNode(id).length > 0);
+        }
+        if (selected_node_id !== null) { selectNode(selected_node_id, focusedNode === undefined ? 'table' : undefined); }
         else if (previewGrid?.columnWidth) {
             const start = previewChart.querySelector('#node0');
             if (start) { previewChart.scrollTop = start.offsetTop - previewChart.clientHeight / 2; }
         }
+        diagramView.restoreFocus(focusedNode);
     }
 
     $('#auto-arrange-preview, #classic-layout').on('change', function () {
@@ -2009,6 +2038,7 @@ $(document).ready(function(){
         }
         $('#undo-layout').prop('disabled', false);
         if (STANDARD_ADMIN) {
+            $('#save-status').empty();
             refreshStandardLayoutSave();
         } else {
             $('#layout-status').text('Step moved. Save layout to keep the change.');
@@ -2071,19 +2101,18 @@ $(document).ready(function(){
         layoutCells.set(change.id, change.previous);
         this.disabled = layoutUndo.length === 0;
         $('#layout-status').text('Last move undone.');
+        if (STANDARD_ADMIN) { $('#save-status').empty(); }
         renderPreview();
         refreshStandardLayoutSave();
     });
     $('#cancel-layout').on('click', () => { setArranging(false); $('#arrange-layout').trigger('focus'); });
     function applyManualGridToClassic() {
         if (!copyGridDirections()) { return; }
-        const message = $('#save-status').text();
         $('#auto-arrange-preview').prop('checked', false);
         $('#classic-layout').prop('checked', true);
         setArranging(false);
         clearTimeout(previewTimer);
         func_refresh_chart();
-        $('#save-status').text(message);
         $('#arrange-layout').trigger('focus');
     }
     $('#apply-manual-grid').on('click', applyManualGridToClassic);
@@ -2353,6 +2382,7 @@ $(document).ready(function(){
     if (PROCESS_ID !== null) {
         inspector = initNodeInspector({
             chart: document.getElementById('content-flow-chart'),
+            diagramView,
             getRow: id => id === 0 || id === MAX_INT_ID ? null : rowForNode(id)[0],
             getTitle: row => rowField(row, 'title'),
             isGateway: row => rowField(row, 'is_gateway') === '1',
@@ -2380,6 +2410,7 @@ $(document).ready(function(){
             changed: values => {
                 VARIABLE_SETTINGS = values;
                 variablesChanged = true;
+                $('#save-status').empty();
                 setDirty(true);
             },
         });
@@ -2388,15 +2419,12 @@ $(document).ready(function(){
     setDirty(false);
 
     if (STANDARD_WORKSPACE) {
-        const catalog = document.getElementById('standard-process-list');
-        $('#standard-process-search').on('input', function () {
-            const term = this.value.trim().toLocaleLowerCase();
-            if (term) { catalog.open = true; }
-            const templates = catalog.querySelectorAll('[data-standard-template]');
-            for (const item of templates) { item.hidden = !item.textContent.trim().toLocaleLowerCase().includes(term); }
-            for (const folder of catalog.querySelectorAll('[data-standard-folder]')) {
-                folder.hidden = !folder.querySelector('[data-standard-template]:not([hidden])');
-            }
+        ProcessView.filterTemplates({
+            input: document.getElementById('standard-process-search'),
+            list: document.getElementById('standard-process-list'),
+            items: '[data-standard-template]',
+            status: document.getElementById('standard-process-search-status'),
+            folders: '[data-standard-folder]',
         });
         if (STANDARD_ADMIN && PROCESS_ID !== null) {
             const controls = placementControls().get().filter(control => stableNodeId(control.closest('tr')) !== 0);
@@ -2509,15 +2537,16 @@ $(document).ready(function(){
                         return;
                     }
                     sessionStorage.setItem(receiptKey, 'saved');
-                    setDirty(false);
-                    location.reload();
                 } catch {
                     $('#save-status').text('Could not confirm the save. Reload the Standard definition before retrying.');
+                    return;
                 } finally {
                     setWriting(false);
                     updateLayoutSave();
                     $('#discard-standard-layout').prop('disabled', false);
                 }
+                setDirty(false);
+                location.reload();
             });
         }
     }

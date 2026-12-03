@@ -64,7 +64,8 @@ $workspace = 'ProcessFlow.php/' . rawurlencode($tenant) . '/';
     <link rel="stylesheet" href="css/container-12-variables.css">
     <style><?= str_replace('<', '', (new NodeGraphics())->publishCSS()) ?></style>
     <script src="js/variable-controls.js" defer></script>
-    <script src="js/run-tracker.js" defer></script>
+    <script src="js/process-view.js" defer></script>
+    <script src="js/run-tracker.js?v=process-view" defer></script>
 </head>
 <body class="run-tracker" data-api="<?= e($api) ?>" data-tenant="<?= e($tenant) ?>" data-csrf="<?= e($csrf) ?>"
     data-workspace="<?= e($workspace) ?>">
@@ -76,7 +77,7 @@ $workspace = 'ProcessFlow.php/' . rawurlencode($tenant) . '/';
     <h1>Runs / My Tasks</h1>
     <p id="tracker-status" role="status"></p>
     <div id="tracker-case" hidden>
-        <h2 id="tracker-case-title" aria-live="polite"></h2>
+        <h2 id="tracker-case-title" tabindex="-1" aria-live="polite"></h2>
         <section id="tracker-failure" class="tracker-card tracker-failure" aria-labelledby="tracker-failure-heading" hidden>
             <h3 id="tracker-failure-heading">This case stopped</h3>
             <p id="tracker-failure-cause"></p>
@@ -90,15 +91,9 @@ $workspace = 'ProcessFlow.php/' . rawurlencode($tenant) . '/';
             <p id="tracker-quote-registration"></p>
         </section>
         <div class="tracker-case-grid">
-            <section class="tracker-card" aria-labelledby="tracker-position">
-                <h3 id="tracker-position">Where is it?</h3>
-                <p id="tracker-location"></p>
-                <div id="tracker-diagram" class="flow-container-outer" tabindex="0" aria-label="Process diagram"></div>
-                <p id="tracker-diagram-error" role="status"></p>
-            </section>
             <section id="tracker-current-card" class="tracker-card" aria-labelledby="tracker-current-heading">
-                <h3 id="tracker-current-heading">Current step and next action</h3>
-                <p id="tracker-current"></p>
+                <h3 id="tracker-current-heading" tabindex="-1">Current step and next action</h3>
+                <p id="tracker-current" aria-live="polite"></p>
                 <p id="tracker-waiting-time" hidden></p>
                 <p id="tracker-next-action" hidden></p>
                 <section id="tracker-invitation" aria-labelledby="tracker-invitation-heading" hidden>
@@ -118,6 +113,16 @@ $workspace = 'ProcessFlow.php/' . rawurlencode($tenant) . '/';
                         <button type="submit" value="no" hidden>No</button>
                     </div>
                 </form>
+            </section>
+            <section class="tracker-card" aria-labelledby="tracker-position">
+                <h3 id="tracker-position">Where is it?</h3>
+                <p id="tracker-location"></p>
+                <?php
+                $diagramId = 'tracker-diagram';
+                $diagramMarkup = '';
+                require __DIR__ . '/partials/process-diagram.php';
+                ?>
+                <p id="tracker-diagram-error" role="status"></p>
             </section>
         </div>
         <details id="tracker-variables" class="tracker-card" hidden>
