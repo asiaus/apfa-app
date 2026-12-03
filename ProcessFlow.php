@@ -320,6 +320,7 @@ $canClone = !$standardAdmin && $canEditWorkspace && $entry !== null && ($library
 $workspaceUrl = $designer . '/' . rawurlencode((string) $tenant_id) . '/';
 $workspaceHome = $tenant_id === null ? $designer : $workspaceUrl . '0';
 $hasProcess = $process_id !== null;
+$catalogOpen = !$standardAdmin && ($preview || isset($_GET['catalog']));
 $first_activity = BPMN::MAX_INT_ID;
 $activeVersion = null;
 $activities_data = array();
@@ -408,6 +409,7 @@ $emailSenders = !$standardAdmin && $csrf_token !== null && $tenant_id !== null &
 <?php 
 $fileList = array( 'apfa.css', 'container-0-home.css', 'container-1-navbar.css', 'container-2-sidebar.css', 'container-8-modal.css', 'container-6-table.css', 'container-7-svg-button.css', 'container-9-workspace.css', 'container-10-drawer.css');
 $fileList[] = 'container-12-variables.css';
+$fileList[] = 'container-14-studio.css';
 if ($canTestDraft) { $fileList[] = 'container-13-draft-test.css'; }
 
 $dirPath = 'css/';
@@ -422,8 +424,9 @@ echo str_replace('<', '', $graphics->publishCSS());
 </style>
 
 <script src="<?= e(dirname($designer) . '/js/jquery-3.5.1.min.js') ?>"></script>
-<script src="<?= e(dirname($designer) . '/js/connector-routing.js?v=end-grid-row') ?>"></script>
+<script src="<?= e(dirname($designer) . '/js/connector-routing.js?v=shared-branch-label') ?>"></script>
 <script src="<?= e(dirname($designer) . '/js/process-view.js') ?>"></script>
+<script src="<?= e(dirname($designer) . '/js/studio-shell.js') ?>" defer></script>
 <script src="<?= e(dirname($designer) . '/js/node-inspector.js?v=action-pins') ?>"></script>
 <script src="<?= e(dirname($designer) . '/js/variable-controls.js') ?>"></script>
 <script src="<?= e(dirname($designer) . '/js/variables.js') ?>"></script>
@@ -432,7 +435,8 @@ echo str_replace('<', '', $graphics->publishCSS());
 
 </head>
 
-<body>
+<body class="studio studio-body studio-designer">
+<a class="studio-skip" href="#content-area-0">Skip to main content</a>
 
 <svg preserveAspectRatio="xMidYMid meet" style="display: none;">
     <symbol id="delete" viewBox="0 0 24 24">
@@ -482,44 +486,8 @@ echo str_replace('<', '', $graphics->publishCSS());
     </div>';
 ?>
 
-<div class="top-bar">
-    <button type="button" id="toggle-navigation" aria-controls="workspace-navigation" aria-expanded="true">Hide navigation</button>
-    <a class="workspace-brand" href="<?= e($workspaceHome) ?>"><strong>APFA</strong> Personal workspace</a>
-    <?php if ($canAdministerStandard): ?>
-        <a href="<?= e($adminBase . '0?standard_admin=1') ?>">Super Process Admin</a>
-    <?php endif; ?>
-    <?php if ($csrf_token !== null && $tenant_id !== null && $controller->canReadTenant($tenant_id)): ?>
-        <a href="<?= e($runTracker) ?>">Runs / My Tasks</a>
-        <?php if ($canEditWorkspace): ?><a href="<?= e($integrations) ?>">My Integrations</a><?php endif; ?>
-    <?php endif; ?>
-    <?php if ($useVariableStart): ?>
-        <button type="button" id="start-browser-run" class="primary">Run Process</button>
-    <?php endif; ?>
-    <?php if ($hasProcess && (!$preview || $standardAdmin)): ?><details><summary>Versions</summary><div class="versions-menu"><label>Open version <select id="version-switch">
-        <option value=""><?= ($workspace['has_draft'] ?? false) ? 'Draft' : 'Current process' ?></option>
-        <?php foreach ($workspace['versions'] ?? [] as $version): ?>
-        <option value="<?= e($version) ?>" <?= (int)$version === $selectedVersion ? 'selected' : '' ?>>Published v<?= e($version) ?></option>
-        <?php endforeach; ?>
-    </select></label>
-    <?php if ($canClone): ?><button type="button" id="copy-process">Make a copy</button><?php endif; ?>
-    </div></details><?php endif; ?>
-    <?php if ($hasProcess && !$readOnly): ?>
-    <div class="workspace-actions" role="group" aria-label="Draft actions">
-        <button type="button" id="save-draft">Save draft</button>
-        <?php if ($canTestDraft): ?><button type="button" id="test-draft" aria-haspopup="dialog">Test draft</button><?php endif; ?>
-        <button type="button" id="publish-process" class="primary">Publish</button>
-    </div>
-    <?php endif; ?>
-    <?php if (($principal?->attributes['auth'] ?? null) === 'creator_session'): ?>
-    <form class="sign-out-form" method="post" action="<?= e(rtrim(str_replace('\\', '/', dirname($designer)), '/') . '/login.php') ?>">
-        <input type="hidden" name="csrf_token" value="<?= e($csrf_token) ?>">
-        <input type="hidden" name="action" value="logout">
-        <button type="submit" id="sign-out">Sign out</button>
-    </form>
-    <?php endif; ?>
-</div>
-<div class="left-bar" id="workspace-navigation" role="navigation" aria-label="Workspace">
-    <h2>Your processes</h2>
+<nav class="studio-rail" id="workspace-navigation" aria-label="Workspace">
+    <a class="studio-brand" href="<?= e($workspaceHome) ?>"<?= !$hasProcess && !$standardAdmin && !isset($_GET['catalog']) ? ' aria-current="page"' : '' ?>><strong>APFA</strong> Personal workspace</a>
     <?php if ($organizations || $unrestrictedOrganizations): ?>
     <label class="organization-picker">Workspace
         <select id="organization-switch">
@@ -531,53 +499,34 @@ echo str_replace('<', '', $graphics->publishCSS());
         </select>
     </label>
     <?php endif; ?>
-    <?php foreach ($workspace['processes'] ?? [] as $process): ?>
-        <a href="<?= e($workspaceUrl . $process['id']) ?>"<?= !$preview && $process_id === $process['id'] ? ' aria-current="page"' : '' ?>><?= e($process['name']) ?></a>
-    <?php endforeach; ?>
+    <?php if (!$standardAdmin): ?>
+    <?php
+    $studioProcesses = $workspace['processes'] ?? [];
+    $studioProcessBase = $workspaceUrl;
+    $studioSelectedProcess = $preview ? null : $process_id;
+    require __DIR__ . '/partials/studio-process-links.php';
+    ?>
+    <?php endif; ?>
     <details class="secondary-panel" id="manage-workspace">
     <summary>Folders and version history</summary>
     <button type="button" id="new-category"<?= $canEditWorkspace ? '' : ' hidden' ?>>Add folder</button>
     <?php renderLibrary($workspace['tree'] ?? [], $workspaceUrl, true, $preview ? [] : $activePath, $sourceTenant, $activeVersion, $organizations); ?>
     </details>
-    <details class="secondary-panel" id="template-library"<?= $libraryPreview && libraryPath($standardSidebar, $process_id) ? ' open' : '' ?>>
-    <summary>Template library</summary>
-    <?php $templates = standardTemplates($standardSidebar); ?>
-    <label class="template-search" for="template-search">Find a template by name or folder</label>
-    <input class="template-search" id="template-search" type="search" aria-controls="template-results" autocomplete="off">
-    <p id="template-search-status" role="status"></p>
-    <div id="template-results">
-    <?php foreach ($templates as $template): ?>
-        <div data-catalog-template data-folder="<?= e($template['folder_path']) ?>">
-            <a class="standard-template" href="<?= e($workspaceUrl . $template['id'] . '?library=1#preview-heading') ?>"<?= $libraryPreview && $process_id === $template['id'] ? ' aria-current="page"' : '' ?>><?= e($template['name']) ?></a>
-            <?php if ($template['folder_path'] !== ''): ?><small class="template-folder"><?= e($template['folder_path']) ?></small><?php endif; ?>
-        </div>
-    <?php endforeach; ?>
-    </div>
-    <?php if (!$templates): ?><p>No standard templates available.</p><?php endif; ?>
-    <details><summary>Browse by folder</summary>
-    <?php renderLibrary($standardSidebar, $workspaceUrl, false, $libraryPreview ? $activePath : [], $sourceTenant, $activeVersion, $organizations); ?>
-    </details>
-    </details>
-    <?php if ($testSidebar): ?>
-    <details class="secondary-panel" id="test-workflows-library"<?= $preview && libraryPath($testSidebar, $process_id) ? ' open' : '' ?>>
-        <summary>Test workflows</summary>
-        <?php foreach (standardTemplates($testSidebar) as $template): ?>
-            <a class="standard-template" href="<?= e($workspaceUrl . $template['id'] . '?library=1') ?>"
-                <?= $libraryPreview && $process_id === $template['id'] ? 'aria-current="page"' : '' ?>><?= e($template['name']) ?></a>
-        <?php endforeach; ?>
-        <details<?= $orgPreview && libraryPath($testSidebar, $process_id) ? ' open' : '' ?>>
-        <summary>Browse by folder</summary>
-        <?php renderLibrary($testSidebar, $workspaceUrl, false, $preview ? $activePath : [], $sourceTenant, $activeVersion, $organizations, 'tests'); ?>
-        </details>
-    </details>
-    <?php endif; ?>
-    <?php if ($organizationSidebar): ?>
-    <details class="secondary-panel" id="organization-workflows-library"<?= $orgPreview && libraryPath($organizationSidebar, $process_id) ? ' open' : '' ?>>
-        <summary>Other organizations</summary>
-        <?php renderLibrary($organizationSidebar, $workspaceUrl, false, $orgPreview ? $activePath : [], $sourceTenant, $activeVersion, $organizations, 'organizations'); ?>
-    </details>
-    <?php endif; ?>
-</div>
+    <a id="open-template-library" href="<?= e($workspaceHome . '?catalog=1') ?>"<?= $catalogOpen ? ' aria-current="page"' : '' ?>>Template library</a>
+    <?php if ($testSidebar): ?><a data-open-catalog="test-workflows-library" href="<?= e($workspaceHome . '?catalog=1#test-workflows-library') ?>">Test workflows</a><?php endif; ?>
+    <?php if ($organizationSidebar): ?><a data-open-catalog="organization-workflows-library" href="<?= e($workspaceHome . '?catalog=1#organization-workflows-library') ?>">Other organizations</a><?php endif; ?>
+    <?php
+    $showWorkspaceTools = $csrf_token !== null && $tenant_id !== null && $controller->canReadTenant($tenant_id);
+    $runLink = $showWorkspaceTools ? $runTracker : null;
+    $integrationLink = $showWorkspaceTools && $canEditWorkspace ? $integrations : null;
+    $adminLink = $canAdministerStandard ? $adminBase . '0?standard_admin=1' : null;
+    $activeDestination = $standardAdmin ? 'Super Process Admin' : null;
+    $signOutUrl = ($principal?->attributes['auth'] ?? null) === 'creator_session' ? dirname($designer) . '/login.php' : null;
+    $studioCsrf = $csrf_token;
+    require __DIR__ . '/partials/studio-destinations.php';
+    ?>
+</nav>
+<?php require __DIR__ . '/partials/studio-nav-dialog.php'; ?>
 <dialog id="process-modal" aria-labelledby="create-process-heading">
     <form id="create-process">
         <h2 id="create-process-heading">New Process</h2>
@@ -612,10 +561,12 @@ echo str_replace('<', '', $graphics->publishCSS());
     <form id="delete-process">
         <h2 id="delete-process-heading">Delete version?</h2>
         <p id="delete-process-warning"></p>
+        <p id="delete-process-progress" role="status"></p>
+        <p id="delete-process-error" class="studio-error" role="alert" hidden></p>
         <input type="hidden" name="process_id">
         <input type="hidden" name="version">
         <button type="button" data-close-dialog autofocus>Cancel</button>
-        <button type="submit">Delete version</button>
+        <button type="submit" class="destructive">Delete version</button>
     </form>
 </dialog>
 
@@ -639,11 +590,114 @@ echo str_replace('<', '', $graphics->publishCSS());
     </form>
 </dialog>
 
-<main id="content-area-0" class="content-area <?= $readOnly ? 'read-only' : '' ?>">
+<header class="top-bar studio-workflow">
+    <div class="studio-workflow-nav">
+        <a class="studio-brand" href="<?= e($workspaceHome) ?>"><strong>APFA</strong> Personal workspace</a>
+        <?php require __DIR__ . '/partials/studio-nav-toggle.php'; ?>
+    </div>
     <?php if ($standardAdmin): ?>
-    <section aria-labelledby="standard-admin-heading">
-        <h1 id="standard-admin-heading">Super Process Admin</h1>
-        <p>Create Standard processes, edit and publish versions, or correct a published Classic layout.</p>
+        <h1 id="standard-admin-heading" class="<?= $hasProcess ? 'studio-eyebrow' : '' ?>">Super Process Admin</h1>
+    <?php endif; ?>
+    <?php if ($hasProcess): ?>
+    <div class="studio-workflow-title">
+        <?php if ($standardAdmin): ?><h2><?= e($entry['name'] ?? 'Process') ?></h2>
+        <?php else: ?><h1><?= e($entry['name'] ?? 'Process') ?></h1><?php endif; ?>
+        <?php if ($hasProcess && (!$preview || $standardAdmin)): ?><details id="versions-disclosure"><summary>Versions</summary><div class="versions-menu"><label>Open version <select id="version-switch">
+        <option value=""><?= ($workspace['has_draft'] ?? false) ? 'Draft' : 'Current process' ?></option>
+        <?php foreach ($workspace['versions'] ?? [] as $version): ?>
+        <option value="<?= e($version) ?>" <?= (int)$version === $selectedVersion ? 'selected' : '' ?>>Published v<?= e($version) ?></option>
+        <?php endforeach; ?>
+    </select></label>
+    <?php if ($canClone): ?><button type="button" id="copy-process">Make a copy</button><?php endif; ?>
+    </div></details><?php endif; ?>
+    </div>
+    <div class="studio-workflow-meta">
+        <span class="process-state" id="process-state" data-tone="<?= !$preview && ($definition->status ?? '') === 'published' ? 'published' : 'default' ?>"><?= e($standardAdmin && !$standardEdit ? 'Published Standard v' . $activeVersion : $processState) ?></span>
+        <?php if ($preview && !$standardAdmin && $activeVersion !== null): ?><span class="studio-version">v<?= e($activeVersion) ?></span><?php endif; ?>
+        <span id="dirty-flag" class="dirty-flag" role="status" hidden>Unsaved changes</span>
+        <button type="button" id="problem-count" hidden title="Show validation issues"></button>
+    </div>
+    <?php if ($hasProcess && !$readOnly): ?>
+    <div class="workspace-actions" role="group" aria-label="Draft actions">
+        <button type="button" id="save-draft">Save draft</button>
+        <?php if ($canTestDraft): ?><button type="button" id="test-draft" aria-haspopup="dialog">Test draft</button><?php endif; ?>
+        <button type="button" id="publish-process"<?= $canRun ? '' : ' class="primary"' ?>>Publish</button>
+    </div>
+    <?php endif; ?>
+    <div class="workspace-actions studio-process-tools">
+        <?php if ($useVariableStart): ?><button type="button" id="start-browser-run" class="primary">Run Process</button><?php endif; ?>
+        <?php if ($canAdministerStandard && $libraryPreview && !$standardAdmin && $hasProcess): ?>
+            <a class="studio-button<?= $canClone ? '' : ' primary' ?>" href="<?= e($adminBase . $process_id . '?standard_admin=1'
+                . ($activeVersion === null ? '' : '&version=' . $activeVersion)) ?>">Edit Standard layout</a>
+        <?php endif; ?>
+        <?php if ($standardAdmin && $hasProcess): ?>
+            <?php if (!$standardEdit): ?>
+            <a class="studio-button" href="<?= e($adminBase . $process_id . '?standard_admin=1&edit=1') ?>"><?= ($workspace['has_draft'] ?? false) ? 'Open draft' : 'Edit next version' ?></a>
+            <button type="button" id="save-standard-layout" class="primary" disabled>Save layout</button>
+            <button type="button" id="discard-standard-layout">Discard changes</button>
+            <a href="<?= e($adminBase . $process_id . '?library=1') ?>">Open public preview</a>
+            <?php elseif (!empty($workspace['versions'])): ?>
+            <a href="<?= e($adminBase . $process_id . '?standard_admin=1') ?>">Open published layout</a>
+            <?php endif; ?>
+        <?php endif; ?>
+        <?php if (!$preview && $selectedVersion !== null && $canEditWorkspace): ?>
+        <a href="<?= e($workspaceUrl . $process_id) ?>"><?= ($workspace['has_draft'] ?? false) ? 'Open draft' : 'Edit process' ?></a>
+        <?php endif; ?>
+        <?php if ($showRunHistory): ?>
+            <button type="button" id="open-run"<?= $canRunParcel ? ' class="primary"' : '' ?>><?= $canRunParcel ? 'Run' : 'Execution history' ?></button>
+            <?php require __DIR__ . '/partials/parcel-runs.php'; ?>
+        <?php endif; ?>
+	<button type="button" id="clone-from-library" class="primary"<?= $canClone && $preview ? '' : ' hidden' ?>>Use this template</button>
+    </div>
+    <?php endif; ?>
+    <span id="save-status" class="studio-save-status" role="status"></span>
+</header>
+<main id="content-area-0" class="content-area <?= $readOnly ? 'read-only' : '' ?>" tabindex="-1">
+    <div class="studio-content-grid<?= $catalogOpen ? ' with-catalog' : '' ?>">
+    <section class="studio-panel studio-catalog" id="template-library" aria-labelledby="catalog-heading"<?= $catalogOpen ? '' : ' hidden' ?>>
+    <div class="section-heading">
+        <h2 id="catalog-heading">Template library</h2>
+        <button type="button" id="close-template-library" aria-label="Close template library"><svg class="studio-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button>
+    </div>
+    <?php $templates = standardTemplates($standardSidebar); ?>
+    <label class="template-search" for="template-search">Find a template by name or folder</label>
+    <input class="template-search" id="template-search" type="search" aria-controls="template-results" autocomplete="off">
+    <p id="template-search-status" role="status"></p>
+    <div id="template-results" role="region" aria-label="Template search results" tabindex="0"<?= !$templates ? ' hidden' : '' ?>>
+    <?php foreach ($templates as $template): ?>
+        <div data-catalog-template data-folder="<?= e($template['folder_path']) ?>">
+            <a class="standard-template" href="<?= e($workspaceUrl . $template['id'] . '?library=1#preview-heading') ?>"<?= $libraryPreview && $process_id === $template['id'] ? ' aria-current="page"' : '' ?>><?= e($template['name']) ?></a>
+            <?php if ($template['folder_path'] !== ''): ?><small class="template-folder"><?= e($template['folder_path']) ?></small><?php endif; ?>
+        </div>
+    <?php endforeach; ?>
+    </div>
+    <?php if (!$templates): ?><p>No standard templates available.</p><?php endif; ?>
+    <details><summary>Browse by folder</summary>
+    <?php renderLibrary($standardSidebar, $workspaceUrl, false, $libraryPreview ? $activePath : [], $sourceTenant, $activeVersion, $organizations); ?>
+    </details>
+    <?php if ($testSidebar): ?>
+    <details class="secondary-panel" id="test-workflows-library"<?= libraryPath($testSidebar, $process_id) || ($_GET['catalog'] ?? '') === '1' ? ' open' : '' ?>>
+        <summary>Test workflows</summary>
+        <?php foreach (standardTemplates($testSidebar) as $template): ?>
+            <a class="standard-template" href="<?= e($workspaceUrl . $template['id'] . '?library=1#preview-heading') ?>"
+                <?= $libraryPreview && $process_id === $template['id'] ? 'aria-current="page"' : '' ?>><?= e($template['name']) ?></a>
+        <?php endforeach; ?>
+        <details<?= $orgPreview && libraryPath($testSidebar, $process_id) ? ' open' : '' ?>>
+        <summary>Browse by folder</summary>
+        <?php renderLibrary($testSidebar, $workspaceUrl, false, $preview ? $activePath : [], $sourceTenant, $activeVersion, $organizations, 'tests'); ?>
+        </details>
+    </details>
+    <?php endif; ?>
+    <?php if ($organizationSidebar): ?>
+    <details class="secondary-panel" id="organization-workflows-library"<?= $orgPreview && libraryPath($organizationSidebar, $process_id) ? ' open' : '' ?>>
+        <summary>Other organizations</summary>
+        <?php renderLibrary($organizationSidebar, $workspaceUrl, false, $orgPreview ? $activePath : [], $sourceTenant, $activeVersion, $organizations, 'organizations'); ?>
+    </details>
+    <?php endif; ?>
+    </section>
+    <div class="studio-content">
+    <?php if ($standardAdmin): ?>
+    <section class="studio-panel standard-catalog" aria-labelledby="standard-admin-heading">
         <label for="standard-process-search">Search Standard templates</label>
         <input id="standard-process-search" type="search" aria-controls="standard-process-list" autocomplete="off">
         <p id="standard-process-search-status" role="status"></p>
@@ -674,63 +728,65 @@ echo str_replace('<', '', $graphics->publishCSS());
         </details>
     </section>
     <?php endif; ?>
-    <div class="workspace-actions">
-        <button type="button" id="new-process" class="primary"<?= $canEditWorkspace || $standardAdmin ? '' : ' hidden' ?>>+ New Process</button>
-        <button type="button" id="browse-templates"<?= $standardAdmin ? ' hidden' : '' ?>>Start from a template</button>
-    </div>
     <?php if (!$hasProcess && !$standardAdmin): ?>
-    <section class="empty-workspace">
+    <section class="empty-workspace studio-panel">
         <h1><?= empty($workspace['processes']) ? 'No processes yet' : 'Personal workspace' ?></h1>
+        <p class="workspace-intro"><?= empty($workspace['processes']) ? 'Give a procedure you do regularly a name. Add the steps you follow, then publish it when it’s ready to run.' : 'Open one of your processes to continue, or create a new one.' ?></p>
+        <div class="workspace-actions">
+            <?php if (empty($workspace['processes'])): ?>
+            <button type="button" id="browse-templates" class="primary">Start from a template</button>
+            <button type="button" id="new-process"<?= $canEditWorkspace ? '' : ' hidden' ?>>+ New Process</button>
+            <?php else: ?>
+            <button type="button" id="new-process" class="primary"<?= $canEditWorkspace ? '' : ' hidden' ?>>+ New Process</button>
+            <button type="button" id="browse-templates"<?= $canEditWorkspace ? '' : ' class="primary"' ?>>Start from a template</button>
+            <?php endif; ?>
+        </div>
         <?php if ($csrf_token !== null && $tenant_id !== null && $tenant_id !== ProcessRepository::LIBRARY_TENANT
             && $controller->canReadTenant($tenant_id)): ?>
             <div class="practice-run">
-                <button type="button" class="primary" id="start-sample" aria-describedby="sample-outcome">Try a sample run</button>
+                <button type="button" id="start-sample" aria-describedby="sample-outcome">Try a sample run</button>
                 <p id="sample-outcome">Approve a practice request or send it back, then see the result in the case tracker. The sample uses fictional data and sends nothing outside Studio.</p>
                 <p id="sample-error" role="alert" hidden></p>
+                <p id="sample-status" role="status"></p>
             </div>
         <?php endif; ?>
-        <p><?= empty($workspace['processes']) ? 'Give a procedure you do regularly a name. Add the steps you follow, then publish it when it’s ready to run.' : 'Open one of your processes to continue, or create a new one.' ?></p>
+        <?php if (!empty($workspace['processes'])): ?>
+        <ul class="studio-process-list">
+            <?php foreach ($workspace['processes'] as $process): ?>
+            <li><a href="<?= e($workspaceUrl . $process['id']) ?>"><?= e($process['name']) ?></a>
+                <?php $path = libraryPath($workspace['tree'] ?? [], $process['id']);
+                $states = array_column(end($path)['versions'] ?? [], 'status'); ?>
+                <span class="studio-process-states">
+                    <?php if (in_array('draft', $states, true)): ?><span class="process-state">Draft</span><?php endif; ?>
+                    <?php if (in_array('published', $states, true)): ?><span class="process-state" data-tone="published">Published</span><?php endif; ?>
+                </span>
+            </li>
+            <?php endforeach; ?>
+        </ul>
+        <?php endif; ?>
     </section>
     <?php endif; ?>
+    <?php if ($standardAdmin): ?><button type="button" id="new-process"<?= $hasProcess ? '' : ' class="primary"' ?>>+ New Process</button><?php endif; ?>
+    <?php if ($hasProcess && !$standardAdmin): ?>
+    <div class="workspace-actions studio-library-tools">
+        <button type="button" id="new-process"<?= $canEditWorkspace ? '' : ' hidden' ?>>+ New Process</button>
+        <button type="button" id="browse-templates">Start from a template</button>
+    </div>
+    <?php endif; ?>
     <section<?= $hasProcess ? '' : ' hidden' ?>>
-    <?php if ($standardAdmin): ?><h2><?= e($entry['name'] ?? 'Process') ?></h2>
-    <?php else: ?><h1><?= e($entry['name'] ?? 'Process') ?></h1><?php endif; ?>
-    <div class="workspace-actions">
-        <span class="process-state" id="process-state"><?= e($processState) ?></span>
-        <?php if ($canAdministerStandard && $libraryPreview && !$standardAdmin && $hasProcess): ?>
-            <a class="primary" href="<?= e($adminBase . $process_id . '?standard_admin=1'
-                . ($activeVersion === null ? '' : '&version=' . $activeVersion)) ?>">Edit Standard layout</a>
-        <?php endif; ?>
-        <?php if ($standardAdmin && $hasProcess): ?>
-            <?php if (!$standardEdit): ?>
-            <a class="primary" href="<?= e($adminBase . $process_id . '?standard_admin=1&edit=1') ?>"><?= ($workspace['has_draft'] ?? false) ? 'Open draft' : 'Edit next version' ?></a>
-            <strong>Published Standard v<?= e($activeVersion) ?></strong>
-            <button type="button" id="save-standard-layout" class="primary" disabled>Save layout</button>
-            <button type="button" id="discard-standard-layout">Discard changes</button>
-            <a href="<?= e($adminBase . $process_id . '?library=1') ?>">Open public preview</a>
-            <?php elseif (!empty($workspace['versions'])): ?>
-            <a href="<?= e($adminBase . $process_id . '?standard_admin=1') ?>">Open published layout</a>
-            <?php endif; ?>
+    <?php if ($standardAdmin): ?>
+    <details class="studio-panel standard-management">
+        <summary>Manage this process</summary>
+        <div class="workspace-actions">
             <button type="button" class="rename-library-process" data-process-id="<?= e($process_id) ?>" data-process-name="<?= e($entry['name'] ?? '') ?>">Rename process</button>
             <button type="button" class="delete-library-process" data-process-id="<?= e($process_id) ?>"
                 data-process-name="<?= e($entry['name'] ?? '') ?>" data-version="<?= e($activeVersion) ?>"
                 data-version-label="<?= ($definition->status ?? '') === 'draft' ? 'draft' : 'version ' . e($activeVersion) ?>">Delete version</button>
             <button type="button" class="delete-library-process" data-process-id="<?= e($process_id) ?>"
                 data-process-name="<?= e($entry['name'] ?? '') ?>" data-version="">Delete process</button>
-        <?php endif; ?>
-        <?php if ($hasProcess): ?><button type="button" id="open-studio-variables">Variables</button><?php endif; ?>
-        <?php if (!$preview && $selectedVersion !== null && $canEditWorkspace): ?>
-        <a href="<?= e($workspaceUrl . $process_id) ?>"><?= ($workspace['has_draft'] ?? false) ? 'Open draft' : 'Edit process' ?></a>
-        <?php endif; ?>
-        <?php if ($showRunHistory): ?>
-            <button type="button" id="open-run"<?= $canRunParcel ? ' class="primary"' : '' ?>><?= $canRunParcel ? 'Run' : 'Execution history' ?></button>
-            <?php require __DIR__ . '/partials/parcel-runs.php'; ?>
-        <?php endif; ?>
-	<button type="button" id="clone-from-library" class="primary"<?= $canClone && $preview ? '' : ' hidden' ?>>Use this template</button>
-	<span id="dirty-flag" class="dirty-flag" role="status" hidden>Unsaved changes</span>
-        <span id="save-status" role="status"></span>
-	<button type="button" id="problem-count" class="problem-count" hidden title="Show validation issues"></button>
-    </div>
+        </div>
+    </details>
+    <?php endif; ?>
     <div id="validation-banner" class="validation-banner" role="region" aria-label="Process validation" tabindex="-1" hidden></div>
     <span id="validation-status" class="visually-hidden" role="status"></span>
     <div class="editor-columns">
@@ -768,6 +824,7 @@ echo str_replace('<', '', $graphics->publishCSS());
     <section class="steps-panel" aria-labelledby="steps-heading">
         <div class="section-heading">
             <h2 id="steps-heading">Steps</h2>
+            <button type="button" id="open-studio-variables" aria-haspopup="dialog">Variables</button>
             <details id="add-step"<?= $readOnly ? ' hidden' : '' ?>>
                 <summary>Add step</summary>
                 <button type="button" id="add-manual">Manual Task</button>
@@ -781,7 +838,7 @@ echo str_replace('<', '', $graphics->publishCSS());
     <details id="advanced-editor"<?= $standardAdmin ? ' open' : '' ?>>
     <summary>Advanced controls</summary>
     <p>Classic placement directions are editable here. In a grid view, use <strong>Use grid directions in Classic</strong> to copy the displayed directions into the classic settings.</p>
-    <div class="advanced-table">
+    <div class="advanced-table" tabindex="0" role="region" aria-label="Advanced controls table">
     <?php if (!$readOnly): ?><?= $svg_chart_refresh ?><?php endif; ?>
     <?php
         echo '<table id="table-activities">
@@ -906,6 +963,8 @@ echo str_replace('<', '', $graphics->publishCSS());
     </div>
     </details>
     </section>
+    </div>
+    </div>
 </main>
 <?php if ($hasProcess) {
     require __DIR__ . '/partials/node-inspector.php';
@@ -1048,31 +1107,6 @@ $(document).ready(function(){
     node_list = createNodeList(context_tbody);
     max_node_id = 0;
     var dirty = false;
-    const navigation = document.getElementById('workspace-navigation');
-    const navigationToggle = document.getElementById('toggle-navigation');
-    function setNavigationExpanded(expanded) {
-        navigation.hidden = !expanded;
-        navigationToggle.setAttribute('aria-expanded', String(expanded));
-        navigationToggle.textContent = expanded ? 'Hide navigation' : 'Show navigation';
-    }
-    try {
-        setNavigationExpanded(sessionStorage.getItem('apfa.navigationCollapsed') !== 'true');
-    } catch { /* Navigation still works when storage is unavailable. */ }
-    navigationToggle.addEventListener('click', () => {
-        setNavigationExpanded(navigation.hidden);
-        try { sessionStorage.setItem('apfa.navigationCollapsed', String(navigation.hidden)); }
-        catch { /* The choice applies to the current page. */ }
-    });
-    const titleBar = document.querySelector('.top-bar');
-    const previewPanel = document.querySelector('.preview-panel');
-    const updateStickyOffsets = () => {
-        document.documentElement.style.setProperty('--workspace-header-height', titleBar.offsetHeight + 'px');
-        document.documentElement.style.setProperty('--workspace-preview-height', previewPanel.offsetHeight + 'px');
-    };
-    const stickyObserver = new ResizeObserver(updateStickyOffsets);
-    stickyObserver.observe(titleBar);
-    stickyObserver.observe(previewPanel);
-    updateStickyOffsets();
     const templateLibrary = document.getElementById('template-library');
     const templateSearch = document.getElementById('template-search');
     ProcessView.filterTemplates({
@@ -1081,13 +1115,83 @@ $(document).ready(function(){
         items: '[data-catalog-template]',
         status: document.getElementById('template-search-status'),
     });
-    $('#browse-templates').click(() => {
-        setNavigationExpanded(true);
-        templateLibrary.open = true;
+    const catalogToggle = document.getElementById('open-template-library');
+    const workspaceBrand = document.querySelector('#workspace-navigation .studio-brand');
+    function setCatalogVisible(visible) {
+        templateLibrary.hidden = !visible;
+        templateLibrary.parentElement.classList.toggle('with-catalog', visible);
+        if (visible) { catalogToggle.setAttribute('aria-current', 'page'); }
+        else { catalogToggle.removeAttribute('aria-current'); }
+        if (PROCESS_ID === null && !STANDARD_WORKSPACE && !visible) {
+            workspaceBrand.setAttribute('aria-current', 'page');
+        } else {
+            workspaceBrand.removeAttribute('aria-current');
+        }
+    }
+    function showCatalog() {
+        setCatalogVisible(true);
+        const railDialog = document.getElementById('studio-navigation-dialog');
+        if (railDialog.open) { railDialog.close(); }
+        history.replaceState({...history.state, catalogOpen: true}, '');
+        templateSearch.focus();
+    }
+    $('#browse-templates').on('click', () => {
         const examples = document.getElementById('test-workflows-library');
         if (examples) { examples.open = true; }
-        templateSearch.focus();
+        showCatalog();
     });
+    catalogToggle.addEventListener('click', event => {
+        if (!STANDARD_WORKSPACE) {
+            event.preventDefault();
+            showCatalog();
+        }
+    });
+    $('[data-open-catalog]').on('click', function (event) {
+        if (STANDARD_WORKSPACE) { return; }
+        event.preventDefault();
+        showCatalog();
+        const section = document.getElementById(this.dataset.openCatalog);
+        section.open = true;
+        section.querySelector('summary').focus();
+    });
+    $('#close-template-library').on('click', () => {
+        setCatalogVisible(false);
+        history.replaceState({...history.state, catalogOpen: false}, '');
+        document.getElementById('browse-templates')?.focus();
+    });
+    if (typeof history.state?.catalogOpen === 'boolean') {
+        setCatalogVisible(history.state.catalogOpen);
+    }
+    $(templateLibrary).on('click', 'a.standard-template', function () {
+        history.replaceState({...history.state, catalogOpen: true, catalogSelection: this.href}, '');
+    });
+    function restoreCatalogSelection() {
+        const selectedUrl = history.state?.catalogSelection;
+        if (!selectedUrl || templateLibrary.hidden) { return; }
+        const link = [...templateLibrary.querySelectorAll('a.standard-template')].find(item => item.href === selectedUrl);
+        if (link?.getClientRects().length) {
+            link.focus({preventScroll: true});
+            link.scrollIntoView({block: 'nearest', inline: 'nearest'});
+        }
+    }
+    window.addEventListener('pageshow', event => {
+        if (event.persisted) { restoreCatalogSelection(); }
+    });
+    if (performance.getEntriesByType('navigation')[0]?.type === 'back_forward') { restoreCatalogSelection(); }
+    const versionsDisclosure = document.getElementById('versions-disclosure');
+    if (versionsDisclosure) {
+        document.addEventListener('click', event => {
+            if (versionsDisclosure.open && !versionsDisclosure.contains(event.target)) {
+                versionsDisclosure.open = false;
+            }
+        });
+        versionsDisclosure.addEventListener('keydown', event => {
+            if (event.key !== 'Escape' || !versionsDisclosure.open) { return; }
+            event.preventDefault();
+            versionsDisclosure.open = false;
+            versionsDisclosure.querySelector('summary').focus();
+        });
+    }
     $('#version-switch').on('change', function () {
         location.assign(location.pathname + (STANDARD_WORKSPACE
             ? '?standard_admin=1' + (this.value ? '&version=' + encodeURIComponent(this.value) : '&edit=1')
@@ -1179,8 +1283,8 @@ $(document).ready(function(){
         }
         location.assign(<?= js($designer) ?> + '/' + encodeURIComponent(tenant) + '/0');
     });
-    const pane = document.querySelector('.left-bar');
-    const treeNodes = [...pane.querySelectorAll('details[data-library-key]')];
+    const pane = document.getElementById('workspace-navigation');
+    const treeNodes = [...document.querySelectorAll('details[data-library-key]')];
     const storageKey = 'apfa.openLibrary.' + TENANT_ID;
     try {
         const saved = new Set(JSON.parse(sessionStorage.getItem(storageKey) || '[]'));
@@ -1195,13 +1299,19 @@ $(document).ready(function(){
             });
         }
     } catch { /* Storage may be unavailable in a host frame. */ }
-    const current = pane.querySelector('[aria-current="page"]') ?? pane.querySelector('.library-selected-process');
+    const processList = pane.querySelector('.studio-rail-processes');
+    const current = processList?.querySelector('[aria-current="page"]');
     if (current) {
         const bounds = current.getBoundingClientRect();
-        const paneBounds = pane.getBoundingClientRect();
+        const paneBounds = processList.getBoundingClientRect();
         if (bounds.top < paneBounds.top || bounds.bottom > paneBounds.bottom) {
-            pane.scrollTop += bounds.top - paneBounds.top - 24;
+            processList.scrollTop += bounds.top - paneBounds.top - 24;
         }
+    }
+    const selectedTemplate = templateLibrary.querySelector('#template-results [aria-current="page"]');
+    if (selectedTemplate) {
+        const results = document.getElementById('template-results');
+        results.scrollTop = selectedTemplate.getBoundingClientRect().top - results.getBoundingClientRect().top - 24;
     }
     $('.rename-library-process').click(function (event) {
         event.preventDefault();
@@ -1219,6 +1329,7 @@ $(document).ready(function(){
             .done(() => location.reload()).always(() => submit.prop('disabled', false));
     });
     $('.delete-library-process').click(function () {
+        $('#delete-process-error').empty().prop('hidden', true);
         const dialog = document.querySelector('#delete-process-modal');
         const form = dialog.querySelector('form');
         form.elements.process_id.value = this.dataset.processId;
@@ -1238,7 +1349,9 @@ $(document).ready(function(){
         const version = Number(this.elements.version.value);
         const submit = $(this).find(':submit').prop('disabled', true);
         const target = version ? {version} : {all_versions: true};
-        apfaWrite('deleteProcess', {tenant_id: TENANT_ID, process_id, ...target}, 'Delete failed').done(result => {
+        $('#delete-process-progress').text('Deleting…');
+        const error = $('#delete-process-error').empty().prop('hidden', true);
+        apfaWrite('deleteProcess', {tenant_id: TENANT_ID, process_id, ...target}, 'Delete failed', error).done(result => {
             if (STANDARD_WORKSPACE) {
                 setDirty(false);
                 const next = result.data.next_version;
@@ -1258,7 +1371,10 @@ $(document).ready(function(){
             } else {
                 location.assign(base + process_id + (next === 'draft' ? '' : '?version=' + encodeURIComponent(next)));
             }
-        }).always(() => submit.prop('disabled', false));
+        }).always(() => {
+            submit.prop('disabled', false);
+            $('#delete-process-progress').empty();
+        });
     });
     $('#is_gateway-0, #is_gateway-' + MAX_INT_ID + ', .read-only table input, .read-only table select').prop('disabled', true);
     var selected_node_id = null;
@@ -1782,6 +1898,7 @@ $(document).ready(function(){
         const count = problems.length + (problems.length === 1 ? ' problem' : ' problems');
         $("#problem-count").text(count).prop("hidden", problems.length === 0);
         const status = problems.length ? count + ' to fix before publishing.' : (heading || '');
+        $('#publish-process').attr('aria-describedby', problems.length ? 'validation-status' : null);
         const announcement = $('#validation-status');
         if (announcement.text() !== status) { announcement.text(status); }
         if (problems.length === 0) {
@@ -1972,9 +2089,9 @@ $(document).ready(function(){
             diagramView.enableNodeFocus(id => id !== 0 && id !== MAX_INT_ID && rowForNode(id).length > 0);
         }
         if (selected_node_id !== null) { selectNode(selected_node_id, focusedNode === undefined ? 'table' : undefined); }
-        else if (previewGrid?.columnWidth) {
+        else {
             const start = previewChart.querySelector('#node0');
-            if (start) { previewChart.scrollTop = start.offsetTop - previewChart.clientHeight / 2; }
+            if (start) { diagramView.reveal(start); }
         }
         diagramView.restoreFocus(focusedNode);
     }
@@ -2183,7 +2300,7 @@ $(document).ready(function(){
     // expired: send the user to the login page and back to this process afterwards. Validation
     // errors (422 with an errors list) are shown in the banner as well.
     let inspector;
-    function apfaWrite(action, payload, failure_text) {
+    function apfaWrite(action, payload, failure_text, errorTarget) {
         var headers = {};
         if (CSRF_TOKEN !== null) { headers['X-CSRF-Token'] = CSRF_TOKEN; }
         return $.ajax({
@@ -2202,6 +2319,7 @@ $(document).ready(function(){
                 window.location.reload();
                 return;
             }
+            if (errorTarget) { errorTarget.text(failure_text + ': ' + message).prop('hidden', false); }
             if (Array.isArray(body.errors) && body.errors.length) {
                 renderServerErrors(failure_text + ': ' + message, body.errors);
                 showBanner();
@@ -2212,13 +2330,13 @@ $(document).ready(function(){
                     return;
                 }
             }
-            alert(failure_text + ": " + message);
+            if (!errorTarget) { alert(failure_text + ": " + message); }
         });
     }
 
     async function startBrowserRun(button, context, errorTarget) {
         button.disabled = true;
-        errorTarget.textContent = '';
+        errorTarget.textContent = 'Starting process…';
         try {
             const response = await fetch(APFA_API_BASE_URL + '/Runtime/start', {
                 method: 'POST',
@@ -2252,6 +2370,7 @@ $(document).ready(function(){
     $('#start-sample').on('click', async function () {
         this.disabled = true;
         $('#sample-error').prop('hidden', true);
+        $('#sample-status').text('Starting sample run…');
         try {
             const response = await fetch(APFA_API_BASE_URL + '/Creator/startSample/' + encodeURIComponent(TENANT_ID), {
                 method: 'POST',
@@ -2262,6 +2381,7 @@ $(document).ready(function(){
             if (!response.ok) { throw new Error(result.message); }
             location.assign(<?= js($runTracker) ?> + '&case=' + encodeURIComponent(result.data.execution_id));
         } catch (error) {
+            $('#sample-status').empty();
             $('#sample-error').text(error.message).prop('hidden', false);
             this.disabled = false;
         }
@@ -2274,6 +2394,7 @@ $(document).ready(function(){
         const invalidLinks = linkInputs().filter(function () { return stableTarget(this.value) === ''; });
         if (invalidLinks.length) {
             renderValidation(validateTable());
+            $('#save-status').text('Fix the marked connections before saving.');
             showBanner();
             return $.Deferred().reject().promise();
         }
@@ -2299,12 +2420,12 @@ $(document).ready(function(){
             payload.variables = {inputs: VARIABLE_SETTINGS.inputs,
                 steps: Object.fromEntries(Object.entries(VARIABLE_SETTINGS.steps).filter(([id]) => tasks.has(id)))};
         }
-        return apfaWrite('saveProcessData', payload, "Save failed")
+        return apfaWrite('saveProcessData', payload, 'Save failed', $('#save-status'))
         .done(function(){
             deleted_node_ids = [];
             variablesChanged = false;
             nodeRows(context_tbody).removeAttr('data-role-changed data-hooks-changed');
-            if (!HAS_DRAFT) { $('#process-state').text('Draft'); }
+            if (!HAS_DRAFT) { $('#process-state').text('Draft').attr('data-tone', 'default'); }
             HAS_DRAFT = true;
             setDirty(false);
         });
@@ -2314,6 +2435,7 @@ $(document).ready(function(){
         if (TENANT_ID === null || PROCESS_ID === null || writing) { return; }
         const firstSave = !HAS_DRAFT;
         setWriting(true);
+        $('#save-status').text('Saving draft…');
         saveDraft().done(function(){
             $('#save-status').text('Draft saved');
             if (firstSave) { location.reload(); }
@@ -2336,8 +2458,9 @@ $(document).ready(function(){
             : "Publish this draft?";
         if (!confirm(question)) { return; }
         setWriting(true);
+        $('#save-status').text('Publishing…');
         var publish = function(){
-            apfaWrite('publishProcess', {tenant_id: TENANT_ID, process_id: PROCESS_ID}, "Publish failed")
+            apfaWrite('publishProcess', {tenant_id: TENANT_ID, process_id: PROCESS_ID}, 'Publish failed', $('#save-status'))
             .done(function(result){
                 renderValidation([], "Published" + (result.data && result.data.version ? " as version " + result.data.version : "") + ".");
                 location.assign(location.pathname + (STANDARD_WORKSPACE ? '?standard_admin=1&version=' : '?version=')
@@ -2536,6 +2659,7 @@ $(document).ready(function(){
                     return;
                 }
                 setWriting(true);
+                $('#save-status').text('Saving layout…');
                 button.prop('disabled', true);
                 $('#discard-standard-layout').prop('disabled', true);
                 try {

@@ -37,10 +37,12 @@ window.ProcessView = (() => {
         function enableNodeFocus(canInspect) {
             for (const box of chart.querySelectorAll('.process-box')) {
                 box.tabIndex = 0;
+                const label = box.textContent.trim();
+                box.title = label;
                 if (!canInspect(Number(box.id.slice(4)))) { continue; }
                 box.setAttribute('role', 'button');
                 box.setAttribute('aria-haspopup', 'dialog');
-                box.setAttribute('aria-label', 'Inspect ' + box.textContent.trim());
+                box.setAttribute('aria-label', 'Inspect ' + label);
             }
         }
 
@@ -55,7 +57,7 @@ window.ProcessView = (() => {
         function filter() {
             const term = input.value.trim().toLocaleLowerCase();
             const words = term ? term.split(/\s+/) : [];
-            if (term) { list.open = true; }
+            if (term && list instanceof HTMLDetailsElement) { list.open = true; }
             list.classList.toggle('template-search-active', Boolean(term));
             let count = 0;
             for (const {item, text} of entries) {

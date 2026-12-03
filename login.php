@@ -87,41 +87,35 @@ header('Content-Type: text/html; charset=utf-8');
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>APFA creator: sign in</title>
 <style>
-body { font-family: system-ui, sans-serif; background: #f4f5f7; color: #222; margin: 0; }
-main { max-width: 360px; margin: 10vh auto; background: #fff; padding: 24px 28px; border-radius: 8px; box-shadow: 0 1px 4px rgba(0,0,0,.15); }
-h1 { font-size: 1.25rem; margin: 0 0 16px; }
-label { display: block; margin: 12px 0 4px; font-size: .9rem; }
-input[type=text], input[type=password] { width: 100%; box-sizing: border-box; padding: 8px; font-size: 1rem; }
-button { margin-top: 18px; padding: 8px 16px; font-size: 1rem; cursor: pointer; }
-.error { color: #a00; background: #fdecea; padding: 8px; border-radius: 4px; }
-.note { font-size: .85rem; color: #555; }
+<?php foreach (['apfa.css', 'container-14-studio.css'] as $style) { include __DIR__ . '/css/' . $style; } ?>
 </style>
 </head>
-<body>
-<main>
+<body class="studio studio-login">
+<a class="studio-skip" href="#main">Skip to main content</a>
+<main id="main" class="studio-panel" tabindex="-1">
 <h1>APFA process creator</h1>
 <?php if (!$enabled): ?>
-    <p class="error">The creator login is not configured.</p>
+    <p class="studio-error" role="status">The creator login is not configured.</p>
     <p class="note">Set <code>APFA_CREATOR_PASSWORD_HASH</code> in <code>.env</code>
     (run <code>php bin/create-creator-password.php</code>), or open the creator from the host application that signs you in.</p>
 <?php elseif ($logged_in_as !== null): ?>
     <p>Signed in as <strong><?= login_e($logged_in_as) ?></strong>.</p>
-    <p><a href="<?= login_e($next) ?>">Open the creator</a></p>
+    <p><a class="studio-button primary" href="<?= login_e($next) ?>">Open the creator</a></p>
     <form method="post">
         <input type="hidden" name="csrf_token" value="<?= login_e($csrf_token) ?>">
         <input type="hidden" name="action" value="logout">
         <button type="submit">Sign out</button>
     </form>
 <?php else: ?>
-    <?php if ($error !== null): ?><p class="error" role="alert"><?= login_e($error) ?></p><?php endif; ?>
+    <?php if ($error !== null): ?><p id="sign-in-error" class="studio-error" role="alert"><?= login_e($error) ?></p><?php endif; ?>
     <form method="post" autocomplete="on">
         <input type="hidden" name="csrf_token" value="<?= login_e($csrf_token) ?>">
         <input type="hidden" name="next" value="<?= login_e($next) ?>">
         <label for="user">User name</label>
-        <input type="text" id="user" name="user" required autocomplete="username">
+        <input type="text" id="user" name="user" required autocomplete="username" value="<?= login_e($user ?? '') ?>">
         <label for="password">Password</label>
-        <input type="password" id="password" name="password" required autocomplete="current-password" autofocus>
-        <button type="submit">Sign in</button>
+        <input type="password" id="password" name="password" required autocomplete="current-password" autofocus<?= $error === null ? '' : ' aria-describedby="sign-in-error"' ?>>
+        <button type="submit" class="primary">Sign in</button>
     </form>
 <?php endif; ?>
 </main>

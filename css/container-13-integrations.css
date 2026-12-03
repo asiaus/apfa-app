@@ -17,3 +17,9 @@
 .mailbox-form button {
     justify-self: start;
 }
+.mailbox-list { padding: 0; margin: 0; list-style: none; }
+.mailbox-list li { display: grid; gap: .25rem; padding: .75rem 0; overflow-wrap: anywhere; }
+.mailbox-list li + li { border-top: 1px solid var(--apfa-border); }
+.mailbox-list span { color: var(--apfa-muted); }
+.studio-form-status { margin: 0; }
+.studio-form-status:empty { display: none; }

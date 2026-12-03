@@ -2,15 +2,15 @@
     box-sizing: border-box;
     position: fixed;
     inset: 0 0 0 auto;
-    width: min(100%, 26rem);
+    width: min(100%, 400px);
     height: 100%;
     max-width: 100%;
     max-height: 100%;
     margin: 0;
-    padding: 1.5rem;
+    padding: clamp(1rem,4vw,1.5rem);
     border: 0;
     border-inline-start: 1px solid var(--apfa-border);
-    background: var(--apfa-bg);
+    background: var(--apfa-surface);
     color: var(--apfa-text);
     font: 1rem system-ui, sans-serif;
     box-shadow: -12px 0 32px #20304629;

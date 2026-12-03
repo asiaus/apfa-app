@@ -1,9 +1,24 @@
 :root {
-    --apfa-primary: #245798;
-    --apfa-bg: #f5f8fc;
-    --apfa-border: #c2cedd;
-    --apfa-text: #203046;
-    --apfa-radius: 6px;
+    --apfa-primary: #174bc4;
+    --apfa-primary-hover: #123c9d;
+    --apfa-bg: #f3f6fb;
+    --apfa-surface: #fff;
+    --apfa-border: #d9e2ef;
+    --apfa-control: #667991;
+    --apfa-text: #17243a;
+    --apfa-muted: #4c6078;
+    --apfa-radius: 8px;
+    --apfa-rail: #152340;
+    --apfa-rail-muted: #cedaf2;
+    --apfa-rail-selected: #29446f;
+    --apfa-selected: #e8f0fe;
+    --apfa-focus: #5636c8;
+    --apfa-success: #176044;
+    --apfa-success-bg: #e5f5ed;
+    --apfa-warn: #794400;
+    --apfa-warn-bg: #fff1d6;
+    --apfa-error: #9c2938;
+    --apfa-error-bg: #fceaec;
 }
 
 div.flow-container-outer {
@@ -210,7 +225,7 @@ table input[type=text].condition-expr::placeholder {
 }
 
 .flow-container-outer .process-box:focus-visible {
-    outline: 3px solid var(--apfa-primary);
+    outline: 3px solid var(--apfa-focus);
     outline-offset: 4px;
     z-index: 2;
 }

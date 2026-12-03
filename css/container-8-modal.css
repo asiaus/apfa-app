@@ -1,9 +1,14 @@
 :is(#process-modal, #clone-modal, #category-modal, #delete-process-modal, #rename-process-modal) {
-    width: min(24rem, 80vw);
+    box-sizing: border-box;
+    width: min(28rem, calc(100vw - 2rem));
+    max-height: calc(100dvh - 2rem);
+    overflow: auto;
     padding: 1.5rem;
     border: 1px solid var(--apfa-border);
     border-radius: var(--apfa-radius);
+    background: var(--apfa-surface);
     color: var(--apfa-text);
+    box-shadow: 0 20px 64px #15234033;
     font: 1rem system-ui, sans-serif;
 }
 :is(#process-modal, #clone-modal, #category-modal, #delete-process-modal, #rename-process-modal)::backdrop { background: rgb(15 30 48 / 45%); }

@@ -15,10 +15,12 @@ header("Content-Security-Policy: default-src 'none'; style-src 'self'; script-sr
     <link rel="stylesheet" href="css/apfa.css">
     <link rel="stylesheet" href="css/container-11-runs.css">
     <link rel="stylesheet" href="css/container-12-variables.css">
+    <link rel="stylesheet" href="css/container-14-studio.css">
     <script src="js/approve.js" defer></script>
 </head>
-<body class="run-tracker" data-api="<?= htmlspecialchars(apfa_api_base_url(), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
-<main class="tracker-main">
+<body class="run-tracker studio" data-api="<?= htmlspecialchars(apfa_api_base_url(), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>">
+<a class="studio-skip" href="#main">Skip to main content</a>
+<main id="main" class="tracker-main guest-approval-main" tabindex="-1">
     <section class="tracker-card">
         <h1>Review parcel quote</h1>
         <p id="approval-status" role="status">Checking your invitation…</p>
@@ -32,7 +34,7 @@ header("Content-Security-Policy: default-src 'none'; style-src 'self'; script-sr
             </select>
             <label for="approval-reason">Reason (optional)</label>
             <textarea id="approval-reason" rows="3" maxlength="2000"></textarea>
-            <div class="tracker-completion"><button type="submit">Submit decision</button></div>
+            <div class="tracker-completion"><button type="submit" class="primary">Submit decision</button></div>
         </form>
     </section>
 </main>

@@ -4,7 +4,6 @@
     const get = id => document.getElementById(id);
     const form = get('tracker-complete');
     const notes = get('tracker-notes');
-    const banner = get('tracker-status');
     const diagram = get('tracker-diagram');
     const diagramView = ProcessView.diagram(diagram);
     const statuses = {running: 'Running', waiting_for_human: 'Waiting for a step', completed: 'Completed',
@@ -111,6 +110,13 @@
             });
             if (!response.ok) { throw new Error(); }
             diagram.innerHTML = await response.text();
+            // Classic placement can send one branch through its own diamond when both lead to the same node.
+            if (node_list.some(node => Number(node.is_gateway) === 1
+                && Number(node.next_activity_id) === Number(node.next_activity_id_on_false)
+                && node.flow_direction !== node.flow_direction_on_false)) {
+                DiagramConnectors.draw(diagram, node_list);
+            }
+            diagramView.enableNodeFocus(() => false);
             versionRendered = version;
             get('tracker-diagram-error').textContent = '';
             highlight();
@@ -153,6 +159,7 @@
     function showCase(item) {
         if (item.tenant_id !== tenant) { throw new Error('Execution not found'); }
         current = item;
+        get('tracker-case').dataset.state = item.status;
         const activeControl = document.activeElement;
         const active = item.tasks.findLast(step => step.node_key === item.current_node_key);
         const external = item.status === 'running' && active?.status === 'pending'
@@ -166,11 +173,11 @@
             get('tracker-invitation-recipient').textContent = 'Email entered for this case: ' + invitation.recipient;
             const states = {pending: 'Delivery pending or unconfirmed', accepted: 'Accepted by the email provider',
                 delivered: 'Delivered to the mailbox', undeliverable: 'Undeliverable', unknown: 'Delivery could not be confirmed'};
-            get('tracker-invitation-delivery').textContent = (states[invitation.delivery] || 'Delivery unknown')
-                + ' · Attempt ' + invitation.attempt + ' of 5.';
-            get('tracker-invitation-decision').textContent = guest.status === 'pending'
+            showText('tracker-invitation-delivery', (states[invitation.delivery] || 'Delivery unknown')
+                + ' · Attempt ' + invitation.attempt + ' of 5.');
+            showText('tracker-invitation-decision', guest.status === 'pending'
                 ? (invitation.expired ? 'Link expired. Resend to issue a new link.' : 'Awaiting the reviewer’s decision.')
-                : (guest.gateway_outcome ? 'Reviewer approved.' : 'Reviewer declined.');
+                : (guest.gateway_outcome ? 'Reviewer approved.' : 'Reviewer declined.'));
         }
         get('tracker-invitation-resend').hidden = !resendTask;
         const previousTask = task?.task_id;
@@ -322,6 +329,7 @@
         if (refreshing || writing) { return; }
         refreshing = true;
         const requestedAt = revision;
+        let failure = '';
         try {
             if (execution) {
                 try {
@@ -332,13 +340,14 @@
                         task = null;
                         get('tracker-case').hidden = true;
                     }
-                    if (requestedAt === revision) { banner.textContent = error.message; }
+                    failure = error.message;
                 }
             }
             if (requestedAt === revision) { await Promise.all([listRuns(), listTasks()]); }
         } catch (error) {
-            banner.textContent = error.message;
+            failure ||= error.message;
         } finally {
+            if (requestedAt === revision) { showText('tracker-status', failure); }
             refreshing = false;
         }
     }
@@ -348,7 +357,7 @@
         if (!task || writing) { return; }
         writing = true;
         ++revision;
-        banner.textContent = '';
+        showText('tracker-action-status', 'Completing step…');
         const submitter = event.submitter;
         const submittedWithFocus = document.activeElement === submitter;
         for (const button of form.querySelectorAll('button')) { button.disabled = true; }
@@ -362,10 +371,11 @@
                     gateway_decision: decision === 'complete' ? null : decision === 'yes'}),
             });
             await showCase(item);
+            showText('tracker-action-status', '');
             if (submittedWithFocus && document.activeElement === document.body) { focusCurrent(); }
             await Promise.all([listRuns(), listTasks()]);
         } catch (error) {
-            banner.textContent = error.message;
+            showText('tracker-action-status', error.message);
         } finally {
             writing = false;
             for (const button of form.querySelectorAll('button')) { button.disabled = false; }
@@ -381,14 +391,15 @@
         writing = true;
         ++revision;
         button.disabled = true;
-        banner.textContent = '';
+        showText('tracker-action-status', 'Resending invitation…');
         try {
             const result = await request('/Creator/resendApproval/' + resendTask, {
                 method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf}, body: '{}',
             });
             await showCase(result);
+            showText('tracker-action-status', 'Invitation updated.');
         } catch (error) {
-            banner.textContent = error.message;
+            showText('tracker-action-status', error.message);
         } finally {
             writing = false;
             button.disabled = false;

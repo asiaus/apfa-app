@@ -318,6 +318,9 @@ const DiagramConnectors = (() => {
         svg.dataset.routingConflicts = bestScore.slice(0, 3).some(value => value > 0) ? 'true' : 'false';
         let width = chart.scrollWidth;
         let height = chart.scrollHeight;
+        svg.setAttribute('width', width);
+        svg.setAttribute('height', height);
+        chart.prepend(svg);
         for (const edge of forward) {
             if (!routes.has(edge)) { continue; }
             const {from, to, segments} = edge;
@@ -332,6 +335,7 @@ const DiagramConnectors = (() => {
                 [x, y], [x + 8 * dx - 4 * dy, y + 8 * dy + 4 * dx],
                 [x + 8 * dx + 4 * dy, y + 8 * dy - 4 * dx]
             ].map(point => point.join(',')).join(' ')}));
+            svg.append(group);
             if (labels.length) {
                 const [sx, sy] = points[0];
                 const [ux, uy] = sides[exit];
@@ -341,9 +345,23 @@ const DiagramConnectors = (() => {
                 });
                 label.textContent = labels.join(' / ');
                 group.append(label);
+                if (labels.length > 1 && ux) {
+                    // Center shared outcomes along the straight run out of the decision.
+                    const turn = points.findIndex(([, py]) => py !== sy);
+                    const [lastX] = points[turn < 0 ? points.length - 1 : turn - 1];
+                    const midX = (sx + lastX) / 2;
+                    label.setAttribute('x', midX);
+                    label.setAttribute('text-anchor', 'middle');
+                    if (label.getComputedTextLength() + 4 > Math.abs(lastX - sx)) {
+                        const yes = svgElement('tspan', {x: midX, dy: -12});
+                        const no = svgElement('tspan', {x: midX, dy: 12});
+                        yes.textContent = 'Yes /';
+                        no.textContent = ' No';
+                        label.replaceChildren(yes, no);
+                    }
+                }
             }
             segments.forEach(element => { element.hidden = true; element.removeAttribute('id'); });
-            svg.append(group);
             for (const [px, py] of points) {
                 width = Math.max(width, px + 16);
                 height = Math.max(height, py + 16);
@@ -351,7 +369,6 @@ const DiagramConnectors = (() => {
         }
         svg.setAttribute('width', width);
         svg.setAttribute('height', height);
-        chart.prepend(svg);
         return bestLayout;
     }
 

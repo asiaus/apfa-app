@@ -8,6 +8,7 @@ require dirname(__DIR__) . '/bootstrap.php';
 use APFA\Api\Auth\CreatorSession;
 use APFA\Api\Auth\StudioSession;
 use APFA\Api\Auth\WorkflowPolicy;
+use APFA\Api\Controllers\ProcessController;
 use APFA\Api\ServiceRegistry;
 use APFA\Engine\Auth\AuthenticationException;
 use APFA\Engine\Auth\AuthorizationException;
@@ -62,20 +63,43 @@ $workspace = 'ProcessFlow.php/' . rawurlencode($tenant) . '/';
     <link rel="stylesheet" href="css/apfa.css">
     <link rel="stylesheet" href="css/container-11-runs.css">
     <link rel="stylesheet" href="css/container-12-variables.css">
+    <link rel="stylesheet" href="css/container-14-studio.css">
     <style><?= str_replace('<', '', (new NodeGraphics())->publishCSS()) ?></style>
     <script src="js/variable-controls.js" defer></script>
+    <script src="js/connector-routing.js?v=shared-branch-label" defer></script>
     <script src="js/process-view.js" defer></script>
-    <script src="js/run-tracker.js?v=process-view" defer></script>
+    <script src="js/studio-shell.js" defer></script>
+    <script src="js/run-tracker.js?v=routed-diagram" defer></script>
 </head>
-<body class="run-tracker" data-api="<?= e($api) ?>" data-tenant="<?= e($tenant) ?>" data-csrf="<?= e($csrf) ?>"
+<body class="run-tracker studio studio-body" data-api="<?= e($api) ?>" data-tenant="<?= e($tenant) ?>" data-csrf="<?= e($csrf) ?>"
     data-workspace="<?= e($workspace) ?>">
-<header class="tracker-header">
-    <a href="<?= e($workspace . '0') ?>"><strong>APFA</strong> Personal workspace</a>
-    <a href="<?= e('run.php?tenant=' . rawurlencode($tenant)) ?>">Runs / My Tasks</a>
-</header>
-<main class="tracker-main">
+<a class="studio-skip" href="#main">Skip to main content</a>
+<nav id="workspace-navigation" class="studio-rail" aria-label="Workspace">
+    <a class="studio-brand" href="<?= e($workspace . '0') ?>"><strong>APFA</strong> Personal workspace</a>
+    <?php
+    $studioProcesses = (new ProcessController(null, $principal))->workspace($tenant, 0)['processes'];
+    $studioProcessBase = $workspace;
+    $studioSelectedProcess = null;
+    require __DIR__ . '/partials/studio-process-links.php';
+    ?>
+    <a href="<?= e($workspace . '0?catalog=1') ?>">Template library</a>
+    <?php
+    $runLink = 'run.php?tenant=' . rawurlencode($tenant);
+    $integrationLink = WorkflowPolicy::allows($principal, $tenant, 'write') ? 'integrations.php?tenant=' . rawurlencode($tenant) : null;
+    $adminLink = WorkflowPolicy::canEditStandardLayout($principal) ? 'ProcessFlow.php/__library__/0?standard_admin=1' : null;
+    $activeDestination = 'Runs / My Tasks';
+    $signOutUrl = ($principal->attributes['auth'] ?? null) === 'creator_session' ? 'login.php' : null;
+    $studioCsrf = $csrf;
+    require __DIR__ . '/partials/studio-destinations.php';
+    ?>
+</nav>
+<?php require __DIR__ . '/partials/studio-nav-dialog.php'; ?>
+<header class="studio-bar">
     <h1>Runs / My Tasks</h1>
-    <p id="tracker-status" role="status"></p>
+    <?php require __DIR__ . '/partials/studio-nav-toggle.php'; ?>
+</header>
+<main id="main" class="tracker-main studio-main" tabindex="-1">
+    <p id="tracker-status" class="studio-error" role="status" hidden></p>
     <div id="tracker-case" hidden>
         <h2 id="tracker-case-title" tabindex="-1" aria-live="polite"></h2>
         <section id="tracker-failure" class="tracker-card tracker-failure" aria-labelledby="tracker-failure-heading" hidden>
@@ -96,11 +120,12 @@ $workspace = 'ProcessFlow.php/' . rawurlencode($tenant) . '/';
                 <p id="tracker-current" aria-live="polite"></p>
                 <p id="tracker-waiting-time" hidden></p>
                 <p id="tracker-next-action" hidden></p>
+                <p id="tracker-action-status" role="status" hidden></p>
                 <section id="tracker-invitation" aria-labelledby="tracker-invitation-heading" hidden>
                     <h4 id="tracker-invitation-heading">Email invitation</h4>
                     <p id="tracker-invitation-recipient"></p>
-                    <p id="tracker-invitation-delivery"></p>
-                    <p id="tracker-invitation-decision"></p>
+                    <p id="tracker-invitation-delivery" aria-live="polite"></p>
+                    <p id="tracker-invitation-decision" aria-live="polite"></p>
                     <button type="button" id="tracker-invitation-resend" hidden>Resend email with a new link</button>
                 </section>
                 <form id="tracker-complete" hidden>
@@ -108,8 +133,8 @@ $workspace = 'ProcessFlow.php/' . rawurlencode($tenant) . '/';
                     <label for="tracker-notes">Notes (optional)</label>
                     <textarea id="tracker-notes" maxlength="2000" rows="3"></textarea>
                     <div class="tracker-completion">
-                        <button type="submit" value="complete">Complete Step</button>
-                        <button type="submit" value="yes" hidden>Yes</button>
+                        <button type="submit" class="primary" value="complete">Complete Step</button>
+                        <button type="submit" class="primary" value="yes" hidden>Yes</button>
                         <button type="submit" value="no" hidden>No</button>
                     </div>
                 </form>
@@ -134,14 +159,16 @@ $workspace = 'ProcessFlow.php/' . rawurlencode($tenant) . '/';
             <ol id="tracker-history"></ol>
         </section>
     </div>
-    <section class="tracker-card" aria-labelledby="tracker-inbox-heading">
-        <h2 id="tracker-inbox-heading">My Tasks</h2>
-        <ul id="tracker-inbox"></ul>
-    </section>
-    <section class="tracker-card" aria-labelledby="tracker-list-heading">
-        <h2 id="tracker-list-heading">My Runs</h2>
-        <ul id="tracker-list"></ul>
-    </section>
+    <div class="studio-split tracker-lists">
+        <section class="tracker-card" aria-labelledby="tracker-inbox-heading">
+            <h2 id="tracker-inbox-heading">My Tasks</h2>
+            <ul id="tracker-inbox"></ul>
+        </section>
+        <section class="tracker-card" aria-labelledby="tracker-list-heading">
+            <h2 id="tracker-list-heading">My Runs</h2>
+            <ul id="tracker-list"></ul>
+        </section>
+    </div>
 </main>
 </body>
 </html>
