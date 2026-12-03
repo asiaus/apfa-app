@@ -418,7 +418,7 @@ echo str_replace('<', '', $graphics->publishCSS());
 
 </style>
 
-<script src="https://ajax.googleapis.com/ajax/libs/jquery/3.5.1/jquery.min.js"></script>
+<script src="<?= e(dirname($designer) . '/js/jquery-3.5.1.min.js') ?>"></script>
 <script src="<?= e(dirname($designer) . '/js/connector-routing.js?v=end-grid-row') ?>"></script>
 <script src="<?= e(dirname($designer) . '/js/node-inspector.js?v=mailboxes1') ?>"></script>
 <script src="<?= e(dirname($designer) . '/js/variable-controls.js') ?>"></script>
