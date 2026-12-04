@@ -85,7 +85,7 @@ $pageTitle = $tasksView ? 'Pending tasks' : 'Runs';
     $activeDestination = $pageTitle;
     $studioRuntimePage = 'runs';
     $studioRuntimePanel = $tasksView ? 'tasks' : 'runs';
-    $signOutUrl = ($principal->attributes['auth'] ?? null) === 'creator_session' ? 'login.php' : null;
+    $signOutUrl = in_array($principal->attributes['auth'] ?? null, ['creator_session', 'local_directory'], true) ? 'login.php' : null;
     $studioCsrf = $csrf;
     require __DIR__ . '/partials/studio-workspace-nav.php';
 ?>

@@ -408,7 +408,8 @@ $integrationLink = $showWorkspaceTools && $controller->canWriteTenant($returnTen
 $adminLink = $canAdministerStandard ? $adminBase . '0?standard_admin=1' . $adminContext : null;
 $activeDestination = $standardAdmin ? 'Super Process Admin' : null;
 $studioAccount = $principal?->id;
-$signOutUrl = ($principal?->attributes['auth'] ?? null) === 'creator_session' ? dirname($designer) . '/login.php' : null;
+$signOutUrl = in_array($principal?->attributes['auth'] ?? null, ['creator_session', 'local_directory'], true)
+    ? dirname($designer) . '/login.php' : null;
 $studioCsrf = $csrf_token;
 ?>
 <div class="studio-navigation" id="studio-navigation">

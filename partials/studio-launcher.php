@@ -1,6 +1,8 @@
 <?php
 declare(strict_types=1);
 
+use APFA\Api\Controllers\AdministrationController;
+
 $studioItems = [
     ['Home', 'APFA', 'APFA home and workspace overview', 'M3 16l7-12 7 12m-11-4h8M10 4v-2M3 16H1m16 0h2', null, 'home'],
     ['Workspace', 'Space', 'Switch between workspaces', 'M2 4h16v12H2zM2 8h16M7 8v8', null, 'space'],
@@ -30,6 +32,12 @@ if ($studioOrganizationsUrl !== null) {
 }
 if ($adminLink !== null) {
     $studioExtraItems[] = ['Super Process Admin', 'Admin', 'Manage Standard workflows and versions', 'M10 2l7 3v5c0 4-3 7-7 8-4-1-7-4-7-8V5zm-3 8 2 2 4-5', $adminLink];
+}
+if ((new AdministrationController())->canManageUsers($principal ?? null)) {
+    $currentWorkspace = $returnTenant ?? ($studioTenant !== '' && $studioTenant !== '__library__' ? $studioTenant : null);
+    $administrationLink = dirname($studioDesigner) . '/administration.php'
+        . ($currentWorkspace === null ? '' : '?workspace=' . rawurlencode($currentWorkspace));
+    $studioExtraItems[] = ['Administration', 'Users', 'Manage local users and workspace roles', 'M7 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm-5 8v-2a5 5 0 0 1 10 0v2zm13-12a2.5 2.5 0 0 1 0 5m0 2a4 4 0 0 1 3 4v1', $administrationLink];
 }
 $studioRenderItem = static function (array $item) use ($activeDestination, $studioLocalCatalogSection, $studioHasFolderTools): void {
     [$label, $short, $description, $path, $url] = $item;

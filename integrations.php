@@ -112,7 +112,7 @@ $connectionItems = $connectionStore?->list($tenant, $principal->id) ?? [];
     $adminLink = WorkflowPolicy::canEditStandardLayout($principal) ? 'ProcessFlow.php/__library__/0?standard_admin=1&workspace=' . rawurlencode($tenant) : null;
     $activeDestination = 'Connect';
     $studioRuntimePage = $studioRuntimePanel = 'connect';
-    $signOutUrl = ($principal->attributes['auth'] ?? null) === 'creator_session' ? 'login.php' : null;
+    $signOutUrl = in_array($principal->attributes['auth'] ?? null, ['creator_session', 'local_directory'], true) ? 'login.php' : null;
     $studioCsrf = $csrf;
     require __DIR__ . '/partials/studio-workspace-nav.php';
 ?>

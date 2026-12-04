@@ -11,6 +11,8 @@ ini_set('log_errors', '1');
 require_once dirname(__DIR__) . '/bootstrap.php';
 
 use APFA\Api\Auth\CreatorSession;
+use APFA\Engine\Auth\AuthorizationException;
+use APFA\Engine\ProcessConflictException;
 
 header('X-Frame-Options: DENY');
 header("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
@@ -39,42 +41,89 @@ function login_redirect(string $location): never
     exit;
 }
 
-$enabled = CreatorSession::isEnabled();
+$enabled = false;
+$show_setup = false;
+$directory_state = null;
 $error = null;
 $status = 200;
 $next = login_next($_POST['next'] ?? $_GET['next'] ?? null);
 
-if ($enabled) {
-    CreatorSession::start();
-    $method = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'));
+try {
+    $directory_state = CreatorSession::directoryState();
+    $enabled = $directory_state !== 'legacy' || CreatorSession::isEnabled();
+    if (!$enabled) {
+        $status = 503;
+    } else {
+        CreatorSession::start();
+        $method = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'));
 
-    if ($method === 'POST') {
-        $csrf_ok = CreatorSession::checkCsrf(is_string($_POST['csrf_token'] ?? null) ? $_POST['csrf_token'] : null);
-        $action = (string) ($_POST['action'] ?? 'login');
-        if (!$csrf_ok) {
-            $status = 400;
-            $error = 'Your form expired. Please try again.';
-        } elseif ($action === 'logout') {
-            CreatorSession::logout();
-            login_redirect(login_next(null) === $next ? 'login.php' : 'login.php?next=' . rawurlencode($next));
-        } else {
-            $user = is_string($_POST['user'] ?? null) ? $_POST['user'] : '';
-            $password = is_string($_POST['password'] ?? null) ? $_POST['password'] : '';
-            if (CreatorSession::login($user, $password)) {
+        if ($method === 'POST') {
+            $csrf = login_field('csrf_token');
+            $csrf_ok = CreatorSession::checkCsrf($csrf);
+            $action = login_field('action') ?: 'login';
+            if (!$csrf_ok) {
+                $status = 400;
+                $error = 'Your form expired. Please try again.';
+            } elseif ($action === 'logout') {
+                CreatorSession::logout();
+                login_redirect(login_next(null) === $next ? 'login.php' : 'login.php?next=' . rawurlencode($next));
+            } elseif ($action === 'complete_setup') {
+                try {
+                    CreatorSession::completeSetup(login_field('tenant_id'), login_field('mode'), $csrf);
+                    login_redirect($next);
+                } catch (ProcessConflictException $failure) {
+                    $directory_state = CreatorSession::directoryState();
+                    $status = 409;
+                    $error = $failure->getMessage();
+                } catch (AuthorizationException $failure) {
+                    $status = 403;
+                    $error = $failure->getMessage();
+                } catch (InvalidArgumentException $failure) {
+                    $status = 422;
+                    $error = $failure->getMessage();
+                }
+            } elseif ($action === 'login') {
+                $user = login_field('user');
+                $password = login_field('password');
+                if ($directory_state === 'setup') {
+                    if (CreatorSession::verifySetupCredentials($user, $password)) {
+                        login_redirect('login.php?next=' . rawurlencode($next));
+                    }
+                } elseif (CreatorSession::login($user, $password)) {
+                    login_redirect($next);
+                }
+                usleep(random_int(800000, 1200000));
+                $status = 401;
+                $error = 'Wrong user name or password.';
+            } else {
+                $status = 422;
+                $error = 'Invalid sign-in action.';
+            }
+        } elseif (in_array($method, ['GET', 'HEAD'], true)) {
+            if (CreatorSession::isAuthenticated() && isset($_GET['next'])) {
                 login_redirect($next);
             }
-            usleep(random_int(800000, 1200000)); // slow down password guessing
-            error_log('APFA creator: failed login from ' . (string) ($_SERVER['REMOTE_ADDR'] ?? 'unknown'));
-            $status = 401;
-            $error = 'Wrong user name or password.';
+        } else {
+            header('Allow: GET, HEAD, POST');
+            $status = 405;
+            $error = 'Method not allowed.';
         }
-    } elseif (CreatorSession::isAuthenticated() && isset($_GET['next'])) {
-        login_redirect($next);
+        $csrf_token = CreatorSession::csrfToken();
+        $logged_in_as = CreatorSession::isAuthenticated() ? CreatorSession::user() : null;
+        $show_setup = $directory_state === 'setup' && CreatorSession::hasSetupSession();
+        CreatorSession::close();
     }
-    $csrf_token = CreatorSession::csrfToken();
-    $logged_in_as = CreatorSession::isAuthenticated() ? CreatorSession::user() : null;
-} else {
+} catch (Throwable $failure) {
+    CreatorSession::close();
+    error_log('APFA local sign-in failed: ' . get_class($failure));
+    $enabled = false;
     $status = 503;
+    $error = 'Local sign-in is temporarily unavailable.';
+}
+
+function login_field(string $name): string
+{
+    return is_string($_POST[$name] ?? null) ? $_POST[$name] : '';
 }
 
 http_response_code($status);
@@ -93,11 +142,30 @@ header('Content-Type: text/html; charset=utf-8');
 <body class="studio studio-login">
 <a class="studio-skip" href="#main">Skip to main content</a>
 <main id="main" class="studio-panel" tabindex="-1">
-<h1>APFA process creator</h1>
+<?php if (!$show_setup): ?><h1>APFA process creator</h1><?php endif; ?>
 <?php if (!$enabled): ?>
-    <p class="studio-error" role="status">The creator login is not configured.</p>
-    <p class="note">Set <code>APFA_CREATOR_PASSWORD_HASH</code> in <code>.env</code>
+    <p class="studio-error" role="status"><?= login_e($error ?? 'The creator login is not configured.') ?></p>
+    <?php if ($error === null): ?><p class="note">Set <code>APFA_CREATOR_PASSWORD_HASH</code> in <code>.env</code>
     (run <code>php bin/create-creator-password.php</code>), or open the creator from the host application that signs you in.</p>
+    <?php endif; ?>
+<?php elseif ($show_setup): ?>
+    <h1>Set up your workspace</h1>
+    <p>Choose the first workspace for this installation.</p>
+    <?php if ($error !== null): ?><p class="studio-error" role="alert"><?= login_e($error) ?></p><?php endif; ?>
+    <form method="post">
+        <input type="hidden" name="action" value="complete_setup">
+        <input type="hidden" name="csrf_token" value="<?= login_e($csrf_token) ?>">
+        <input type="hidden" name="next" value="<?= login_e($next) ?>">
+        <label for="setup-workspace">Workspace tenant ID</label>
+        <input id="setup-workspace" name="tenant_id" value="<?= login_e(login_field('tenant_id')) ?>"
+            maxlength="64" required autocapitalize="none" spellcheck="false">
+        <label for="setup-mode">Workspace mode</label>
+        <select id="setup-mode" name="mode">
+            <option value="personal">Personal</option>
+            <option value="managed"<?= login_field('mode') === 'managed' ? ' selected' : '' ?>>Managed</option>
+        </select>
+        <button type="submit" class="primary">Complete setup</button>
+    </form>
 <?php elseif ($logged_in_as !== null): ?>
     <p>Signed in as <strong><?= login_e($logged_in_as) ?></strong>.</p>
     <p><a class="studio-button primary" href="<?= login_e($next) ?>">Open the creator</a></p>
@@ -107,6 +175,7 @@ header('Content-Type: text/html; charset=utf-8');
         <button type="submit">Sign out</button>
     </form>
 <?php else: ?>
+    <?php if ($directory_state === 'setup'): ?><p>Sign in as the configured administrator to set up this installation.</p><?php endif; ?>
     <?php if ($error !== null): ?><p id="sign-in-error" class="studio-error" role="alert"><?= login_e($error) ?></p><?php endif; ?>
     <form method="post" autocomplete="on">
         <input type="hidden" name="csrf_token" value="<?= login_e($csrf_token) ?>">
@@ -117,6 +186,7 @@ header('Content-Type: text/html; charset=utf-8');
         <input type="password" id="password" name="password" required autocomplete="current-password" autofocus<?= $error === null ? '' : ' aria-describedby="sign-in-error"' ?>>
         <button type="submit" class="primary">Sign in</button>
     </form>
+    <?php if ($directory_state === 'managed'): ?><p><a href="activate.php">Activate or recover an account</a></p><?php endif; ?>
 <?php endif; ?>
 </main>
 </body>

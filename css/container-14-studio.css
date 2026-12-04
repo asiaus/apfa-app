@@ -241,9 +241,15 @@
 .studio-login .studio-panel { box-sizing: border-box; width: min(100%,400px); padding: clamp(1rem,5vw,2rem); border-top: 4px solid var(--apfa-rail); }
 .studio-login h1 { margin-bottom: 1rem; }
 .studio-login label { display: block; margin: .75rem 0 .25rem; }
-.studio-login :is(input, .primary) { width: 100%; }
+.studio-login :is(input, select, .primary) { width: 100%; }
+.studio-login select { box-sizing: border-box; min-height: var(--studio-control-height); font: inherit; }
 .studio-login button { margin-top: 1rem; }
 .studio-login .note { color: var(--apfa-muted); }
+.studio-administration { max-width: 70rem; margin-inline: auto; padding: 1rem var(--studio-gutter) 2rem; }
+.studio-administration > h1 { margin-block-end: 1rem; }
+.studio-administration form > button { margin-block-start: .75rem; }
+.studio-administration details { overflow-wrap: anywhere; }
+.studio-administration details > summary { padding-block: .5rem; }
 @media (min-width: 1024px) {
     .studio-body:not(.studio-nav-collapsed) { padding-inline-start: var(--studio-rail-width); }
     .studio-bar .studio-brand, .studio-workflow .studio-brand { display: none; }
